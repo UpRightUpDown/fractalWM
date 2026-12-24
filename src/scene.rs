@@ -1,0 +1,126 @@
+//! What the camera shows: where each leaf goes on the screen and how it is drawn there.
+
+use crate::layout::{Gap, Layout, NodeId, Rect, Side};
+
+/// A window smaller than this, before display scaling, is only recognisable as an icon.
+const ICON_BELOW: (f64, f64) = (110.0, 76.0);
+/// How near the edge of the screen, or the rim of the Desktop, a drop docks along it.
+const RIM: f64 = 24.0;
+/// The outer part of a window where a drop docks beside it.
+const EDGE_PART: f64 = 0.28;
+
+pub struct Scene {
+    pub area: Rect,
+    /// Every leaf that takes space, with its place on the screen. Leaves out of view are included,
+    /// with places outside `area`, so that they can be animated in and out.
+    pub leaves: Vec<(NodeId, Rect)>,
+    pub gaps: Vec<Gap>,
+    gap: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// There is room for the window itself.
+    Real,
+    /// A picture of the window, drawn at this scale.
+    Picture { scale: f64 },
+    Icon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drop {
+    /// Along a whole edge of what the camera shows.
+    Edge(Side),
+    Beside(NodeId, Side),
+    Float,
+}
+
+impl Scene {
+    /// Lay out the tree so that `at` fills `area`.
+    pub fn new(layout: &Layout, at: NodeId, area: Rect, gap: f64) -> Self {
+        let unit = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        let part = layout.rect_of(at, unit).unwrap_or(unit);
+        // Leaves give up half a gap on every side. A leaf on its own gets that back.
+        let is_leaf = layout.axis(at).is_none();
+        let inner = area.inset(if is_leaf { -gap / 2.0 } else { gap / 2.0 });
+        let (w, h) = (inner.w / part.w, inner.h / part.h);
+        let whole = Rect { x: inner.x - part.x * w, y: inner.y - part.y * h, w, h };
+        let mut leaves = layout.leaves(whole);
+        leaves.iter_mut().for_each(|(_, r)| *r = r.inset(gap / 2.0));
+        Scene { area, leaves, gaps: layout.gaps(whole), gap }
+    }
+
+    /// Where a window dropped at `point` lands. None when it should go back where it was.
+    /// `dpi` is the display scale, 1.0 at 100%.
+    pub fn drop_at(&self, layout: &Layout, point: (f64, f64), dpi: f64) -> Option<Drop> {
+        if !self.area.contains(point) {
+            return None;
+        }
+        let rim = RIM * dpi;
+        let (side, distance) = nearest_side(self.area, point);
+        if distance < rim {
+            return Some(Drop::Edge(side));
+        }
+        let reach = |r: &Rect| r.inset(-self.gap / 2.0);
+        let &(id, r) = self.leaves.iter().find(|(_, r)| reach(r).contains(point))?;
+        if id == layout.desktop() {
+            let (side, distance) = nearest_side(r, point);
+            return Some(if distance < rim { Drop::Beside(id, side) } else { Drop::Float });
+        }
+        // Compare distances as parts of the window, so wide and tall windows feel the same.
+        let unit = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        let (side, part) = nearest_side(unit, ((point.0 - r.x) / r.w, (point.1 - r.y) / r.h));
+        (part < EDGE_PART).then_some(Drop::Beside(id, side))
+    }
+}
+
+fn nearest_side(r: Rect, (x, y): (f64, f64)) -> (Side, f64) {
+    [
+        (Side::Left, x - r.x),
+        (Side::Right, r.right() - x),
+        (Side::Top, y - r.y),
+        (Side::Bottom, r.bottom() - y),
+    ]
+    .into_iter()
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .expect("four sides")
+}
+
+/// How to draw a window that is usable from `min` up, in `place`.
+pub fn fit(place: Rect, min: (f64, f64), dpi: f64) -> Fit {
+    let scale = (place.w / min.0).min(place.h / min.1);
+    if scale >= 1.0 {
+        Fit::Real
+    } else if place.w < ICON_BELOW.0 * dpi || place.h < ICON_BELOW.1 * dpi {
+        Fit::Icon
+    } else {
+        Fit::Picture { scale }
+    }
+}
+
+/// Where a floating window goes when the Desktop is shown in `pane`, and at what scale. `home` is
+/// its place when the Desktop fills `area`.
+pub fn float_place(home: Rect, area: Rect, pane: Rect) -> (Rect, f64) {
+    if pane == area {
+        return (home, 1.0);
+    }
+    let scale = (pane.w / home.w).min(pane.h / home.h).min(1.0);
+    let (w, h) = (home.w * scale, home.h * scale);
+    let (cx, cy) = home.center();
+    let x = pane.x + (cx - area.x) / area.w * pane.w - w / 2.0;
+    let y = pane.y + (cy - area.y) / area.h * pane.h - h / 2.0;
+    let x = x.min(pane.right() - w).max(pane.x);
+    let y = y.min(pane.bottom() - h).max(pane.y);
+    (Rect { x, y, w, h }, scale)
+}
+
+/// The home of a floating window that the user moved to `placed` while the Desktop was in `pane`.
+pub fn float_home(placed: Rect, area: Rect, pane: Rect) -> Rect {
+    if pane == area {
+        return placed;
+    }
+    let (cx, cy) = placed.center();
+    let x = area.x + (cx - pane.x) / pane.w * area.w - placed.w / 2.0;
+    let y = area.y + (cy - pane.y) / pane.h * area.h - placed.h / 2.0;
+    Rect { x, y, ..placed }
+}
