@@ -1,0 +1,339 @@
+//! Calls on windows that belong to other apps. Everything here is in screen pixels.
+
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+
+use fractalwm::layout::{Rect, WindowId};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT,
+};
+use windows_sys::Win32::Graphics::Dwm::*;
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
+};
+use windows_sys::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::GUID;
+
+/// The shell's own windows, which look like app windows to the other checks.
+const SHELL_CLASSES: [&str; 6] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "XamlExplorerHostIslandWindow",
+    "ForegroundStaging",
+];
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn hwnd(w: WindowId) -> HWND {
+    w as HWND
+}
+
+pub fn from_rect(r: RECT) -> Rect {
+    Rect {
+        x: r.left as f64,
+        y: r.top as f64,
+        w: (r.right - r.left) as f64,
+        h: (r.bottom - r.top) as f64,
+    }
+}
+
+pub fn to_rect(r: Rect) -> RECT {
+    RECT {
+        left: r.x.round() as i32,
+        top: r.y.round() as i32,
+        right: r.right().round() as i32,
+        bottom: r.bottom().round() as i32,
+    }
+}
+
+fn primary() -> HMONITOR {
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+/// The main monitor: all of it, and the part the taskbar leaves free.
+pub fn screen() -> (Rect, Rect) {
+    unsafe {
+        let mut info: MONITORINFO = zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(primary(), &mut info);
+        (from_rect(info.rcMonitor), from_rect(info.rcWork))
+    }
+}
+
+pub fn dpi() -> f64 {
+    let (mut x, mut y) = (96, 96);
+    unsafe { GetDpiForMonitor(primary(), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    x as f64 / 96.0
+}
+
+/// All of a window, with the invisible borders.
+pub fn outer(w: WindowId) -> RECT {
+    unsafe {
+        let mut r = zeroed();
+        GetWindowRect(hwnd(w), &mut r);
+        r
+    }
+}
+
+fn frame(w: WindowId) -> RECT {
+    unsafe {
+        let mut r: RECT = zeroed();
+        let size = size_of::<RECT>() as u32;
+        let attribute = DWMWA_EXTENDED_FRAME_BOUNDS as u32;
+        if DwmGetWindowAttribute(hwnd(w), attribute, (&raw mut r).cast(), size) < 0 {
+            return outer(w);
+        }
+        r
+    }
+}
+
+/// The part of a window you can see, without the invisible borders Windows adds for resizing.
+pub fn bounds(w: WindowId) -> Rect {
+    from_rect(frame(w))
+}
+
+/// Move a window so that its visible part is `to`. The app does it in its own time.
+pub fn place(w: WindowId, to: Rect, resize: bool) {
+    let (o, f, to) = (outer(w), frame(w), to_rect(to));
+    let (x, y) = (to.left - (f.left - o.left), to.top - (f.top - o.top));
+    let cx = to.right + (o.right - f.right) - x;
+    let cy = to.bottom + (o.bottom - f.bottom) - y;
+    let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    let flags = if resize { flags } else { flags | SWP_NOSIZE };
+    unsafe { SetWindowPos(hwnd(w), null_mut(), x, y, cx, cy, flags) };
+}
+
+/// Put a window directly below `above`. An app that is busy gets there later, and by then it
+/// belongs below `later`.
+pub fn stack_below(w: WindowId, above: WindowId, later: WindowId) {
+    unsafe {
+        let mut result = 0;
+        let (flags, wait) = (SMTO_ABORTIFHUNG, 30);
+        let answers = SendMessageTimeoutW(hwnd(w), WM_NULL, 0, 0, flags, wait, &mut result) != 0;
+        let (above, flags) = if answers {
+            (above, 0)
+        } else {
+            (later, SWP_ASYNCWINDOWPOS)
+        };
+        let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        SetWindowPos(hwnd(w), hwnd(above), 0, 0, 0, 0, flags);
+    }
+}
+
+/// Windows refuses to let us move windows of apps that run as administrator.
+pub fn is_locked(w: WindowId) -> bool {
+    unsafe {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        SetWindowPos(hwnd(w), null_mut(), 0, 0, 0, 0, flags) == 0
+            && GetLastError() == ERROR_ACCESS_DENIED
+    }
+}
+
+/// Every top-level window, from the top of the stack down.
+pub fn stack() -> Vec<WindowId> {
+    unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
+        unsafe { (*(out as *mut Vec<WindowId>)).push(w as WindowId) };
+        1
+    }
+    let mut out: Vec<WindowId> = Vec::new();
+    unsafe { EnumWindows(Some(each), (&raw mut out) as LPARAM) };
+    out
+}
+
+pub fn class(w: WindowId) -> String {
+    let mut buffer = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd(w), buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..n.max(0) as usize])
+}
+
+pub fn title(w: WindowId) -> String {
+    let mut buffer = [0u16; 256];
+    let n = unsafe { GetWindowTextW(hwnd(w), buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..n.max(0) as usize])
+}
+
+fn ex_style(w: WindowId) -> u32 {
+    unsafe { GetWindowLongPtrW(hwnd(w), GWL_EXSTYLE) as u32 }
+}
+
+fn style(w: WindowId) -> u32 {
+    unsafe { GetWindowLongPtrW(hwnd(w), GWL_STYLE) as u32 }
+}
+
+pub fn process(w: WindowId) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd(w), &mut pid) };
+    pid
+}
+
+pub fn owner(w: WindowId) -> WindowId {
+    unsafe { GetWindow(hwnd(w), GW_OWNER) as WindowId }
+}
+
+pub fn is_visible(w: WindowId) -> bool {
+    unsafe { IsWindowVisible(hwnd(w)) != 0 }
+}
+
+pub fn is_minimised(w: WindowId) -> bool {
+    unsafe { IsIconic(hwnd(w)) != 0 }
+}
+
+pub fn is_maximised(w: WindowId) -> bool {
+    unsafe { IsZoomed(hwnd(w)) != 0 }
+}
+
+pub fn is_resizable(w: WindowId) -> bool {
+    style(w) & WS_THICKFRAME != 0
+}
+
+pub fn is_topmost(w: WindowId) -> bool {
+    ex_style(w) & WS_EX_TOPMOST != 0
+}
+
+pub fn is_shell(w: WindowId) -> bool {
+    SHELL_CLASSES.contains(&class(w).as_str())
+}
+
+/// A video or game that covers the whole monitor, without a title bar.
+pub fn is_fullscreen(w: WindowId) -> bool {
+    let (b, (all, _)) = (bounds(w), screen());
+    style(w) & WS_CAPTION != WS_CAPTION && b.w >= all.w && b.h >= all.h
+}
+
+/// Not drawn, although it counts as visible. Store apps and other virtual desktops use this.
+pub fn is_cloaked(w: WindowId) -> bool {
+    let mut reason = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(hwnd(w), DWMWA_CLOAKED as u32, (&raw mut reason).cast(), 4);
+    }
+    reason != 0
+}
+
+pub fn is_on_main(w: WindowId) -> bool {
+    unsafe { MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONEAREST) == primary() }
+}
+
+/// A normal app window on the main monitor, which FractalWM may arrange.
+pub fn is_app_window(w: WindowId) -> bool {
+    is_visible(w)
+        && !is_minimised(w)
+        && owner(w) == 0
+        && ex_style(w) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST) == 0
+        && process(w) != unsafe { GetCurrentProcessId() }
+        && is_on_main(w)
+        && !is_cloaked(w)
+        && !title(w).is_empty()
+        && !is_shell(w)
+        && bounds(w).w > 1.0
+}
+
+/// The smallest size the app says it allows.
+pub fn smallest(w: WindowId) -> (f64, f64) {
+    unsafe {
+        let mut info: MINMAXINFO = zeroed();
+        info.ptMaxTrackSize = POINT {
+            x: i32::MAX,
+            y: i32::MAX,
+        };
+        let mut result = 0;
+        let (message, flags) = (WM_GETMINMAXINFO, SMTO_ABORTIFHUNG);
+        SendMessageTimeoutW(
+            hwnd(w),
+            message,
+            0,
+            (&raw mut info) as LPARAM,
+            flags,
+            50,
+            &mut result,
+        );
+        (info.ptMinTrackSize.x as f64, info.ptMinTrackSize.y as f64)
+    }
+}
+
+pub fn foreground() -> WindowId {
+    unsafe { GetForegroundWindow() as WindowId }
+}
+
+pub fn activate(w: WindowId) {
+    unsafe { SetForegroundWindow(hwnd(w)) };
+}
+
+/// Take a window out of its maximised state.
+pub fn restore(w: WindowId) {
+    unsafe { ShowWindowAsync(hwnd(w), SW_SHOWNOACTIVATE) };
+}
+
+pub fn cursor() -> (f64, f64) {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) };
+    (p.x as f64, p.y as f64)
+}
+
+/// The colour the user picked in Windows settings, as 0xRRGGBB.
+pub fn accent() -> u32 {
+    let (mut colour, mut opaque) = (0, 0);
+    unsafe { DwmGetColorizationColor(&mut colour, &mut opaque) };
+    colour & 0xff_ffff
+}
+
+/// Whether Windows docks windows that are dragged to a screen edge.
+pub fn snapping() -> bool {
+    let mut on = 0i32;
+    unsafe { SystemParametersInfoW(SPI_GETDOCKMOVING, 0, (&raw mut on).cast(), 0) };
+    on != 0
+}
+
+/// Lasts until the user signs out, because it is not written to their settings.
+pub fn set_snapping(on: bool) {
+    unsafe { SystemParametersInfoW(SPI_SETDOCKMOVING, 0, on as usize as *mut c_void, 0) };
+}
+
+/// Windows' documented way to ask about virtual desktops.
+pub struct Desktops(*mut c_void);
+
+impl Desktops {
+    pub fn new() -> Self {
+        const CLASS: GUID = GUID::from_u128(0xaa509086_5ca9_4c25_8f95_589d3c07b48a);
+        const INTERFACE: GUID = GUID::from_u128(0xa5cd92ff_29be_454c_8d04_d82879fb3f1b);
+        let mut manager = null_mut();
+        unsafe {
+            CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+            CoCreateInstance(
+                &CLASS,
+                null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &INTERFACE,
+                &mut manager,
+            );
+        }
+        Desktops(manager)
+    }
+
+    /// Whether a window is on the desktop the user is looking at. True when Windows can't say.
+    pub fn is_current(&self, w: WindowId) -> bool {
+        type IsCurrent = unsafe extern "system" fn(*mut c_void, HWND, *mut i32) -> i32;
+        if self.0.is_null() {
+            return true;
+        }
+        let mut current = 1;
+        // SAFETY: `self.0` is an IVirtualDesktopManager, whose first own method comes after the
+        // three of IUnknown and has this signature.
+        let result = unsafe {
+            let table = *(self.0 as *const *const *const c_void);
+            let method: IsCurrent = std::mem::transmute(*table.add(3));
+            method(self.0, hwnd(w), &mut current)
+        };
+        result < 0 || current != 0
+    }
+}

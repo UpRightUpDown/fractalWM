@@ -1,0 +1,60 @@
+//! What the user and Windows tell us, queued so that the manager handles one thing at a time.
+//! Windows calls back in the middle of other calls, so the callbacks only ever push here.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use fractalwm::layout::{Side, WindowId};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Everything,
+    Out,
+    In,
+    Sideways(Side),
+    Back,
+    Forward,
+    Focused,
+    FloatAll,
+    Shortcuts,
+    Elevate,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Command(Command),
+    /// Alt and the mouse wheel. True zooms in.
+    Wheel(bool),
+    /// One of the `EVENT_` constants, about a window.
+    Window(u32, WindowId),
+    MouseMove,
+    MouseLeave,
+    MouseDown,
+    MouseUp,
+    DoubleClick,
+    ScreenChanged,
+    /// Explorer restarted, so the tray icon is gone.
+    TaskbarCreated,
+}
+
+thread_local! {
+    static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub fn push(event: Event) {
+    QUEUE.with_borrow_mut(|q| {
+        // Windows reports every step of a move. Only the last one matters.
+        if q.back() != Some(&event) {
+            q.push_back(event);
+        }
+    });
+}
+
+pub fn is_empty() -> bool {
+    QUEUE.with_borrow(VecDeque::is_empty)
+}
+
+pub fn next() -> Option<Event> {
+    QUEUE.with_borrow_mut(VecDeque::pop_front)
+}
