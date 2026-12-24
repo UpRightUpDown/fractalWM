@@ -1,7 +1,12 @@
 use fractalwm::layout::{Layout, NodeId, Rect, Side, WindowId};
 use fractalwm::scene::{Drop, Fit, Scene, fit, float_home, float_place};
 
-const AREA: Rect = Rect { x: 100.0, y: 50.0, w: 1200.0, h: 800.0 };
+const AREA: Rect = Rect {
+    x: 100.0,
+    y: 50.0,
+    w: 1200.0,
+    h: 800.0,
+};
 const GAP: f64 = 8.0;
 const A: WindowId = 1;
 const B: WindowId = 2;
@@ -11,7 +16,9 @@ fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
 }
 
 fn close(a: Rect, b: Rect) -> bool {
-    [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() < 0.01)
+    [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h]
+        .iter()
+        .all(|d| d.abs() < 0.01)
 }
 
 /// A over B on the left half, the Desktop on the right half.
@@ -30,8 +37,14 @@ fn place(s: &Scene, id: NodeId) -> Rect {
 fn everything_fits_the_area_with_the_same_gap_all_round() {
     let l = two();
     let s = Scene::new(&l, l.root(), AREA, GAP);
-    assert!(close(place(&s, l.node_of(A).unwrap()), r(108.0, 58.0, 588.0, 388.0)));
-    assert!(close(place(&s, l.node_of(B).unwrap()), r(108.0, 454.0, 588.0, 388.0)));
+    assert!(close(
+        place(&s, l.node_of(A).unwrap()),
+        r(108.0, 58.0, 588.0, 388.0)
+    ));
+    assert!(close(
+        place(&s, l.node_of(B).unwrap()),
+        r(108.0, 454.0, 588.0, 388.0)
+    ));
     assert!(close(place(&s, l.desktop()), r(704.0, 58.0, 588.0, 784.0)));
 }
 
@@ -50,17 +63,30 @@ fn a_space_fills_the_area_with_its_own_windows() {
     let l = two();
     let left = l.parent(l.node_of(A).unwrap()).unwrap();
     let s = Scene::new(&l, left, AREA, GAP);
-    assert!(close(place(&s, l.node_of(A).unwrap()), r(108.0, 58.0, 1184.0, 388.0)));
+    assert!(close(
+        place(&s, l.node_of(A).unwrap()),
+        r(108.0, 58.0, 1184.0, 388.0)
+    ));
 }
 
 #[test]
 fn a_window_is_real_when_it_fits_then_a_picture_then_an_icon() {
     let min = (500.0, 300.0);
     assert_eq!(fit(r(0.0, 0.0, 500.0, 300.0), min, 1.0), Fit::Real);
-    assert_eq!(fit(r(0.0, 0.0, 250.0, 300.0), min, 1.0), Fit::Picture { scale: 0.5 });
-    assert_eq!(fit(r(0.0, 0.0, 600.0, 100.0), min, 1.0), Fit::Picture { scale: 1.0 / 3.0 });
+    assert_eq!(
+        fit(r(0.0, 0.0, 250.0, 300.0), min, 1.0),
+        Fit::Picture { scale: 0.5 }
+    );
+    assert_eq!(
+        fit(r(0.0, 0.0, 600.0, 100.0), min, 1.0),
+        Fit::Picture { scale: 1.0 / 3.0 }
+    );
     assert_eq!(fit(r(0.0, 0.0, 90.0, 300.0), min, 1.0), Fit::Icon);
-    assert_eq!(fit(r(0.0, 0.0, 150.0, 300.0), min, 1.5), Fit::Icon, "sizes follow the display scale");
+    assert_eq!(
+        fit(r(0.0, 0.0, 150.0, 300.0), min, 1.5),
+        Fit::Icon,
+        "sizes follow the display scale"
+    );
 }
 
 #[test]
@@ -79,7 +105,10 @@ fn floating_windows_stay_put_on_a_full_desktop_and_shrink_only_if_they_must() {
     let (p, scale) = float_place(big, AREA, half);
     assert!(scale < 0.61 && scale > 0.5);
     assert!(p.x >= half.x && p.right() <= half.right() + 0.01);
-    assert!((p.w / p.h - 1000.0 / 700.0).abs() < 0.01, "it keeps its shape");
+    assert!(
+        (p.w / p.h - 1000.0 / 700.0).abs() < 0.01,
+        "it keeps its shape"
+    );
 }
 
 #[test]

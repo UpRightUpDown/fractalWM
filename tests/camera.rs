@@ -82,9 +82,16 @@ fn moving_sideways_goes_to_the_nearest_neighbour_of_the_same_kind() {
     c.sideways(&l, Side::Right);
     assert_eq!(c.at(), node(&l, C));
     c.sideways(&l, Side::Right);
-    assert_eq!(c.at(), l.desktop(), "leaves the inner space when it has no more neighbours");
+    assert_eq!(
+        c.at(),
+        l.desktop(),
+        "leaves the inner space when it has no more neighbours"
+    );
     c.sideways(&l, Side::Left);
-    assert!([A, B, C].map(|w| node(&l, w)).contains(&c.at()), "from a window to a window");
+    assert!(
+        [A, B, C].map(|w| node(&l, w)).contains(&c.at()),
+        "from a window to a window"
+    );
     c.go(node(&l, C));
     c.sideways(&l, Side::Top);
     assert_eq!(c.at(), node(&l, A));

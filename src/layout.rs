@@ -123,7 +123,14 @@ impl Default for Layout {
 
 impl Layout {
     pub fn new() -> Self {
-        Layout { root: Node { id: 0, kind: Kind::Desktop }, desktop: 0, next: 1 }
+        Layout {
+            root: Node {
+                id: 0,
+                kind: Kind::Desktop,
+            },
+            desktop: 0,
+            next: 1,
+        }
     }
 
     pub fn root(&self) -> NodeId {
@@ -187,9 +194,11 @@ impl Layout {
     /// The children of a split that take up space. Empty for a leaf.
     pub fn children(&self, id: NodeId) -> Vec<NodeId> {
         match self.root.find(id).map(|n| &n.kind) {
-            Some(Kind::Split { children, .. }) => {
-                children.iter().filter(|c| c.node.shows()).map(|c| c.node.id).collect()
-            }
+            Some(Kind::Split { children, .. }) => children
+                .iter()
+                .filter(|c| c.node.shows())
+                .map(|c| c.node.id)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -197,7 +206,9 @@ impl Layout {
     /// Dock `window` on one side of `target`, taking half its space. Next to a row or column that
     /// runs the same way, it joins that row or column.
     pub fn dock(&mut self, window: WindowId, target: NodeId, side: Side) {
-        let Some(target) = self.take_out(window, target) else { return };
+        let Some(target) = self.take_out(window, target) else {
+            return;
+        };
         let node = self.leaf(window);
         let split = self.next;
         if self.root.insert_beside(target, side, node, split) {
@@ -208,11 +219,16 @@ impl Layout {
     /// Dock `window` along a whole edge of `group`, inside a space of the two of them. Returns
     /// that space, so a camera on `group` can keep showing all of it.
     pub fn dock_beside_group(&mut self, window: WindowId, group: NodeId, side: Side) -> NodeId {
-        let Some(group) = self.take_out(window, group) else { return group };
+        let Some(group) = self.take_out(window, group) else {
+            return group;
+        };
         let node = self.leaf(window);
         let split = self.next;
         self.next += 1;
-        let g = self.root.find_mut(group).expect("take_out returns a node that is here");
+        let g = self
+            .root
+            .find_mut(group)
+            .expect("take_out returns a node that is here");
         if let Kind::Split { axis, children } = &mut g.kind
             && *axis == side.axis()
         {
@@ -222,7 +238,11 @@ impl Layout {
             children.insert(i, Child { share, node });
             return group;
         }
-        let share = if matches!(g.kind, Kind::Split { .. }) { 1.0 / 3.0 } else { 0.5 };
+        let share = if matches!(g.kind, Kind::Split { .. }) {
+            1.0 / 3.0
+        } else {
+            0.5
+        };
         g.wrap(side, node, split, share);
         split
     }
@@ -234,8 +254,10 @@ impl Layout {
 
     /// A hidden window keeps its place in the tree and takes no space.
     pub fn set_hidden(&mut self, window: WindowId, hide: bool) {
-        if let Some(Node { kind: Kind::Window { hidden, .. }, .. }) =
-            self.node_of(window).and_then(|id| self.root.find_mut(id))
+        if let Some(Node {
+            kind: Kind::Window { hidden, .. },
+            ..
+        }) = self.node_of(window).and_then(|id| self.root.find_mut(id))
         {
             *hidden = hide;
         }
@@ -243,11 +265,18 @@ impl Layout {
 
     /// Move the gap after child `index` by a part of the split's length.
     pub fn move_gap(&mut self, split: NodeId, index: usize, by: f64) {
-        let Some(Node { kind: Kind::Split { children, .. }, .. }) = self.root.find_mut(split)
+        let Some(Node {
+            kind: Kind::Split { children, .. },
+            ..
+        }) = self.root.find_mut(split)
         else {
             return;
         };
-        let shown: f64 = children.iter().filter(|c| c.node.shows()).map(|c| c.share).sum();
+        let shown: f64 = children
+            .iter()
+            .filter(|c| c.node.shows())
+            .map(|c| c.share)
+            .sum();
         let Some(next) = (index + 1..children.len()).find(|&i| children[i].node.shows()) else {
             return;
         };
@@ -284,7 +313,9 @@ impl Layout {
     pub fn gaps(&self, area: Rect) -> Vec<Gap> {
         let mut out = Vec::new();
         self.walk(area, &mut |n, r| {
-            let Kind::Split { axis, .. } = &n.kind else { return };
+            let Kind::Split { axis, .. } = &n.kind else {
+                return;
+            };
             let placed: Vec<_> = n.placed(r).collect();
             for pair in placed.windows(2) {
                 let next = pair[1].2;
@@ -292,7 +323,13 @@ impl Layout {
                     Axis::Row => (Rect { w: 0.0, ..next }, r.w),
                     Axis::Column => (Rect { h: 0.0, ..next }, r.h),
                 };
-                out.push(Gap { split: n.id, index: pair[0].0, axis: *axis, line, span });
+                out.push(Gap {
+                    split: n.id,
+                    index: pair[0].0,
+                    axis: *axis,
+                    line,
+                    span,
+                });
             }
         });
         out
@@ -307,14 +344,22 @@ impl Layout {
     fn leaf(&mut self, window: WindowId) -> Node {
         let id = self.next;
         self.next += 1;
-        Node { id, kind: Kind::Window { window, hidden: false } }
+        Node {
+            id,
+            kind: Kind::Window {
+                window,
+                hidden: false,
+            },
+        }
     }
 
     /// Lift `window` out before it is docked again. Returns the target to use, which changes when
     /// the target was a space that the window's leaving dissolved. None when there is nothing to do.
     fn take_out(&mut self, window: WindowId, target: NodeId) -> Option<NodeId> {
         let mut leaves = Vec::new();
-        self.root.find(target)?.each_leaf(&mut |n| leaves.push((n.id, n.window())));
+        self.root
+            .find(target)?
+            .each_leaf(&mut |n| leaves.push((n.id, n.window())));
         let stays = leaves.iter().find(|(_, w)| *w != Some(window))?.0;
         self.undock(window);
         Some(if self.has(target) { target } else { stays })
@@ -391,8 +436,16 @@ impl Node {
             let (from, part) = (before / total, c.share / total);
             before += c.share;
             let place = match axis {
-                Axis::Row => Rect { x: r.x + r.w * from, w: r.w * part, ..r },
-                Axis::Column => Rect { y: r.y + r.h * from, h: r.h * part, ..r },
+                Axis::Row => Rect {
+                    x: r.x + r.w * from,
+                    w: r.w * part,
+                    ..r
+                },
+                Axis::Column => Rect {
+                    y: r.y + r.h * from,
+                    h: r.h * part,
+                    ..r
+                },
             };
             (i, &c.node, place)
         })
@@ -407,10 +460,18 @@ impl Node {
 
     /// Put `new` and this node in a split that takes this node's place.
     fn wrap(&mut self, side: Side, new: Node, split: NodeId, share: f64) {
-        let kind = Kind::Split { axis: side.axis(), children: Vec::new() };
+        let kind = Kind::Split {
+            axis: side.axis(),
+            children: Vec::new(),
+        };
         let old = std::mem::replace(self, Node { id: split, kind });
-        let Kind::Split { children, .. } = &mut self.kind else { unreachable!() };
-        children.push(Child { share: 1.0 - share, node: old });
+        let Kind::Split { children, .. } = &mut self.kind else {
+            unreachable!()
+        };
+        children.push(Child {
+            share: 1.0 - share,
+            node: old,
+        });
         children.insert(side.is_after() as usize, Child { share, node: new });
     }
 
@@ -419,7 +480,9 @@ impl Node {
             self.wrap(side, new, split, 0.5);
             return true;
         }
-        let Kind::Split { axis, children } = &mut self.kind else { return false };
+        let Kind::Split { axis, children } = &mut self.kind else {
+            return false;
+        };
         let Some(i) = children.iter().position(|c| c.node.find(target).is_some()) else {
             return false;
         };
@@ -433,13 +496,21 @@ impl Node {
     }
 
     fn remove(&mut self, window: WindowId) -> bool {
-        let Kind::Split { children, .. } = &mut self.kind else { return false };
-        if let Some(i) = children.iter().position(|c| c.node.window() == Some(window)) {
+        let Kind::Split { children, .. } = &mut self.kind else {
+            return false;
+        };
+        if let Some(i) = children
+            .iter()
+            .position(|c| c.node.window() == Some(window))
+        {
             let gone = children.remove(i).share;
             // The neighbours on each side take it. Shares only matter relative to each other, so
             // the windows further away keep their size when the total stays the same.
-            let sides: Vec<usize> =
-                [i.checked_sub(1), Some(i)].into_iter().flatten().filter(|&n| n < children.len()).collect();
+            let sides: Vec<usize> = [i.checked_sub(1), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter(|&n| n < children.len())
+                .collect();
             let beside: f64 = sides.iter().map(|&n| children[n].share).sum();
             for n in sides {
                 children[n].share += gone * children[n].share / beside;

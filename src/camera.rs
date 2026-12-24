@@ -2,7 +2,12 @@
 
 use crate::layout::{Layout, NodeId, Rect, Side};
 
-const UNIT: Rect = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+const UNIT: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: 1.0,
+    h: 1.0,
+};
 
 #[derive(Clone, Debug)]
 pub struct Camera {
@@ -13,7 +18,11 @@ pub struct Camera {
 
 impl Camera {
     pub fn new(layout: &Layout) -> Self {
-        Camera { at: layout.root(), back: Vec::new(), forward: Vec::new() }
+        Camera {
+            at: layout.root(),
+            back: Vec::new(),
+            forward: Vec::new(),
+        }
     }
 
     /// The node that fills the screen.
@@ -27,6 +36,11 @@ impl Camera {
             self.forward.clear();
             self.at = to;
         }
+    }
+
+    /// Show a larger space that holds what is in view. This is not a step to go back from.
+    pub fn widen(&mut self, to: NodeId) {
+        self.at = to;
     }
 
     /// Go to `target`, or back to where you were if you are already there.
@@ -83,10 +97,20 @@ impl Camera {
             }
             let siblings = layout.children(parent);
             let i = siblings.iter().position(|&id| id == child);
-            let next = i.and_then(|i| if side.is_after() { i.checked_add(1) } else { i.checked_sub(1) });
+            let next = i.and_then(|i| {
+                if side.is_after() {
+                    i.checked_add(1)
+                } else {
+                    i.checked_sub(1)
+                }
+            });
             if let Some(&next) = next.and_then(|i| siblings.get(i)) {
                 let is_leaf = layout.axis(self.at).is_none();
-                self.go(if is_leaf { self.nearest_leaf(layout, next) } else { next });
+                self.go(if is_leaf {
+                    self.nearest_leaf(layout, next)
+                } else {
+                    next
+                });
                 return;
             }
         }
@@ -94,7 +118,9 @@ impl Camera {
 
     fn nearest_leaf(&self, layout: &Layout, within: NodeId) -> NodeId {
         let leaves = layout.leaves(UNIT);
-        let Some((_, from)) = leaves.iter().find(|(id, _)| *id == self.at) else { return within };
+        let Some((_, from)) = leaves.iter().find(|(id, _)| *id == self.at) else {
+            return within;
+        };
         let (x, y) = from.center();
         let distance = |r: &Rect| (r.center().0 - x).hypot(r.center().1 - y);
         leaves
@@ -107,7 +133,12 @@ impl Camera {
     /// Keep showing the same thing after the layout changed from `before` to `after`.
     pub fn follow(&mut self, before: &Layout, after: &Layout) {
         // The root gets a new id when the tree grows or shrinks at the top. It is still everything.
-        for id in self.back.iter_mut().chain(&mut self.forward).chain([&mut self.at]) {
+        for id in self
+            .back
+            .iter_mut()
+            .chain(&mut self.forward)
+            .chain([&mut self.at])
+        {
             if *id == before.root() {
                 *id = after.root();
             }
@@ -116,8 +147,17 @@ impl Camera {
             return;
         }
         // A space with one child left dissolves into that child.
-        let left = before.children(self.at).into_iter().find(|&id| shows(after, id));
-        let around = || before.path(self.at).into_iter().rev().find(|&id| shows(after, id));
+        let left = before
+            .children(self.at)
+            .into_iter()
+            .find(|&id| shows(after, id));
+        let around = || {
+            before
+                .path(self.at)
+                .into_iter()
+                .rev()
+                .find(|&id| shows(after, id))
+        };
         self.at = left.or_else(around).unwrap_or(after.root());
     }
 }

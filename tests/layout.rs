@@ -1,6 +1,11 @@
 use fractalwm::layout::{Layout, NodeId, Rect, Side, WindowId};
 
-const SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1200.0, h: 800.0 };
+const SCREEN: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: 1200.0,
+    h: 800.0,
+};
 const A: WindowId = 1;
 const B: WindowId = 2;
 const C: WindowId = 3;
@@ -14,11 +19,19 @@ fn at(l: &Layout, w: WindowId) -> (i32, i32, i32, i32) {
 }
 
 fn desktop(l: &Layout) -> (i32, i32, i32, i32) {
-    round(l.rect_of(l.desktop(), SCREEN).expect("the Desktop has a place"))
+    round(
+        l.rect_of(l.desktop(), SCREEN)
+            .expect("the Desktop has a place"),
+    )
 }
 
 fn round(r: Rect) -> (i32, i32, i32, i32) {
-    (r.x.round() as i32, r.y.round() as i32, r.w.round() as i32, r.h.round() as i32)
+    (
+        r.x.round() as i32,
+        r.y.round() as i32,
+        r.w.round() as i32,
+        r.h.round() as i32,
+    )
 }
 
 #[test]
@@ -38,7 +51,11 @@ fn docking_beside_a_window_or_the_desktop_halves_its_space() {
     l.dock(B, node(&l, A), Side::Bottom);
     assert_eq!(at(&l, A), (0, 0, 600, 400));
     assert_eq!(at(&l, B), (0, 400, 600, 400));
-    assert_eq!(desktop(&l), (600, 0, 600, 800), "windows outside the split stay put");
+    assert_eq!(
+        desktop(&l),
+        (600, 0, 600, 800),
+        "windows outside the split stay put"
+    );
 }
 
 #[test]
@@ -50,7 +67,11 @@ fn docking_along_a_row_joins_it_and_only_the_neighbour_shrinks() {
     assert_eq!(at(&l, B), (300, 0, 300, 800));
     assert_eq!(desktop(&l), (600, 0, 600, 800));
     let row = l.parent(node(&l, A)).unwrap();
-    assert_eq!(l.parent(node(&l, B)), Some(row), "joins the row instead of nesting");
+    assert_eq!(
+        l.parent(node(&l, B)),
+        Some(row),
+        "joins the row instead of nesting"
+    );
     assert_eq!(l.parent(l.desktop()), Some(row));
 }
 
@@ -127,7 +148,11 @@ fn a_minimised_window_lends_its_space_and_gets_it_back() {
     assert_eq!(at(&l, C), (0, 400, 600, 400));
     assert_eq!(l.rect_of(node(&l, B), SCREEN), None);
     l.set_hidden(C, true);
-    assert_eq!(at(&l, A), (0, 0, 600, 800), "a group with nothing showing takes no space");
+    assert_eq!(
+        at(&l, A),
+        (0, 0, 600, 800),
+        "a group with nothing showing takes no space"
+    );
     l.set_hidden(B, false);
     l.set_hidden(C, false);
     assert_eq!((at(&l, A), at(&l, B), at(&l, C)), before);

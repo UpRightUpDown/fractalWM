@@ -23,7 +23,9 @@ pub enum Fit {
     /// There is room for the window itself.
     Real,
     /// A picture of the window, drawn at this scale.
-    Picture { scale: f64 },
+    Picture {
+        scale: f64,
+    },
     Icon,
 }
 
@@ -38,16 +40,31 @@ pub enum Drop {
 impl Scene {
     /// Lay out the tree so that `at` fills `area`.
     pub fn new(layout: &Layout, at: NodeId, area: Rect, gap: f64) -> Self {
-        let unit = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        let unit = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
         let part = layout.rect_of(at, unit).unwrap_or(unit);
         // Leaves give up half a gap on every side. A leaf on its own gets that back.
         let is_leaf = layout.axis(at).is_none();
         let inner = area.inset(if is_leaf { -gap / 2.0 } else { gap / 2.0 });
         let (w, h) = (inner.w / part.w, inner.h / part.h);
-        let whole = Rect { x: inner.x - part.x * w, y: inner.y - part.y * h, w, h };
+        let whole = Rect {
+            x: inner.x - part.x * w,
+            y: inner.y - part.y * h,
+            w,
+            h,
+        };
         let mut leaves = layout.leaves(whole);
         leaves.iter_mut().for_each(|(_, r)| *r = r.inset(gap / 2.0));
-        Scene { area, leaves, gaps: layout.gaps(whole), gap }
+        Scene {
+            area,
+            leaves,
+            gaps: layout.gaps(whole),
+            gap,
+        }
     }
 
     /// Where a window dropped at `point` lands. None when it should go back where it was.
@@ -65,10 +82,19 @@ impl Scene {
         let &(id, r) = self.leaves.iter().find(|(_, r)| reach(r).contains(point))?;
         if id == layout.desktop() {
             let (side, distance) = nearest_side(r, point);
-            return Some(if distance < rim { Drop::Beside(id, side) } else { Drop::Float });
+            return Some(if distance < rim {
+                Drop::Beside(id, side)
+            } else {
+                Drop::Float
+            });
         }
         // Compare distances as parts of the window, so wide and tall windows feel the same.
-        let unit = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+        let unit = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
         let (side, part) = nearest_side(unit, ((point.0 - r.x) / r.w, (point.1 - r.y) / r.h));
         (part < EDGE_PART).then_some(Drop::Beside(id, side))
     }
