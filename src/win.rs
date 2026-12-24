@@ -296,7 +296,7 @@ pub fn snapping() -> bool {
 
 /// Lasts until the user signs out, because it is not written to their settings.
 pub fn set_snapping(on: bool) {
-    unsafe { SystemParametersInfoW(SPI_SETDOCKMOVING, 0, on as usize as *mut c_void, 0) };
+    unsafe { SystemParametersInfoW(SPI_SETDOCKMOVING, on as u32, null_mut(), 0) };
 }
 
 /// Windows' documented way to ask about virtual desktops.

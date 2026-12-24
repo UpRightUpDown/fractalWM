@@ -18,7 +18,8 @@ use crate::win;
 
 const GAP: f64 = 8.0;
 /// Below this a window is hard to work in, so it becomes a picture even if the app allows less.
-const USABLE: (f64, f64) = (440.0, 260.0);
+/// Three columns on a laptop screen, 1280 wide after scaling, still fit.
+const USABLE: (f64, f64) = (400.0, 240.0);
 const MOTION: Duration = Duration::from_millis(240);
 /// How long a dragged window stays over a new spot before the others make room.
 const DWELL: Duration = Duration::from_millis(90);
@@ -421,12 +422,15 @@ impl Manager {
         }
         self.recent.retain(|&r| r != w);
         self.reveal.take_if(|(_, r)| *r == w);
-        if let Some(d) = self.drag.take_if(|d| d.window == w) {
+        // Closed while it was being dragged. The others had made room for it.
+        let dragged = self.drag.take_if(|d| d.window == w);
+        let was_dragged = dragged.is_some();
+        if let Some(d) = dragged {
             (self.layout, self.camera) = d.before;
         }
         self.closed = Some(Instant::now());
         self.refocus = true;
-        if self.layout.node_of(w).is_some() {
+        if was_dragged || self.layout.node_of(w).is_some() {
             self.change(|l| {
                 l.undock(w);
             });

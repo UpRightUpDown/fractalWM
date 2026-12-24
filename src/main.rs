@@ -94,6 +94,8 @@ const KEYS: [(u32, u16, Command, &str); 10] = [
 ];
 
 fn main() {
+    // First, because the copy that puts windows back needs real pixels as well.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let args: Vec<String> = std::env::args().collect();
     if let [_, flag, process] = args.as_slice()
         && flag == "--guard"
@@ -102,7 +104,6 @@ fn main() {
         return;
     }
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // A restart as administrator overlaps with the copy that is quitting, so wait a little.
         let name = wide("FractalWM.Running");
         let mut only = false;

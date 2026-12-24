@@ -1,5 +1,52 @@
 # FractalWM
 
-A window manager for Windows. Windows tile side by side, any space can hold more spaces, and you zoom between them.
+A window manager for Windows. You dock windows beside each other, dock more windows inside the space of one of those, as deep as you like, and zoom between the levels. When you zoom out, a window that no longer fits turns into a live picture of itself, so you can still see what it is doing. Click the picture to zoom back in.
 
-It is inspired by TrellisWM for Mac and is not connected to it. The code is written from scratch.
+The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. FractalWM is written from scratch and shares no code with it.
+
+## Run it
+
+You need Windows 11 and [Rust](https://rustup.rs).
+
+```
+cargo build --release
+target\release\fractalwm.exe
+```
+
+Nothing moves when it starts. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
+
+## Use it
+
+| To do this | Do this |
+|---|---|
+| Dock a window | Drag it to an edge of the screen, or to an edge of another window |
+| Nest a window | Drag it to an edge of a docked window that runs the other way |
+| Float a window again | Drag it onto the Desktop, the space where windows float |
+| See everything, or go back | Ctrl+Alt+Space, or click the icon by the clock |
+| Go to a window | Click its picture |
+| Step out or in one level | Ctrl+Alt+Up or Down, or Alt and scroll |
+| Go sideways | Ctrl+Alt+Left or Right. Add Shift to Up or Down to go up or down |
+| Go back or forward | Ctrl+Alt+[ or ] |
+| Show one window on its own, or go back | Ctrl+Alt+Enter, or maximise it |
+| Resize two neighbours | Drag the gap between them |
+
+Quit from the menu, and every window goes back to where it was. The same happens if FractalWM is killed, because a second copy of it waits for that.
+
+## What it does not do yet
+
+- It works on the main monitor only. Windows on other monitors are left alone.
+- A layout is gone when you quit. Tab groups, saved views and layouts that survive a restart come next.
+- A layout belongs to the virtual desktop you made it on. FractalWM steps aside on the others.
+- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. "Restart as administrator" in the menu lifts that.
+
+## Work on it
+
+[docs/design.md](docs/design.md) explains how it works and what it looks like. Before you push:
+
+```
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+`tests/app.rs` runs the real program with windows of its own on a separate desktop that you can't see, so it does not touch your windows. Quit FractalWM first, because only one copy can run.

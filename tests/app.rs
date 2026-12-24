@@ -1,0 +1,383 @@
+//! Runs the real program on a desktop of its own, with windows made here, so it never touches the
+//! windows of whoever runs the tests. Nobody can point a mouse there, and Windows then reports the
+//! pointer at the top left corner. That is why every drop here docks along the left edge.
+#![cfg(windows)]
+
+use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::mpsc;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const EVERYTHING: usize = 0;
+const FOCUSED: usize = 9;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// left, top, right, bottom
+type Edges = [i32; 4];
+
+fn edges(r: RECT) -> Edges {
+    [r.left, r.top, r.right, r.bottom]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Win(isize);
+
+impl Win {
+    fn h(self) -> HWND {
+        self.0 as HWND
+    }
+
+    /// The part you can see.
+    fn edges(self) -> Edges {
+        unsafe {
+            let mut r: RECT = zeroed();
+            let what = DWMWA_EXTENDED_FRAME_BOUNDS as u32;
+            let size = size_of::<RECT>() as u32;
+            if DwmGetWindowAttribute(self.h(), what, (&raw mut r).cast(), size) < 0 {
+                GetWindowRect(self.h(), &mut r);
+            }
+            edges(r)
+        }
+    }
+
+    fn tell(self, event: u32) {
+        unsafe { NotifyWinEvent(event, self.h(), OBJID_WINDOW, 0) };
+    }
+
+    fn drag_to_the_left_edge(self) {
+        self.hold_at_the_left_edge();
+        self.tell(EVENT_SYSTEM_MOVESIZEEND);
+    }
+
+    fn hold_at_the_left_edge(self) {
+        self.tell(EVENT_SYSTEM_MOVESIZESTART);
+        // Drawing is slow while the PC is locked, so the last change may still be on its way.
+        sleep(Duration::from_millis(1200));
+        // A little at a time, as a hand would.
+        let [l, t, ..] = self.edges();
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        for step in 1..=8 {
+            let (x, y) = (l - 12 * step, t + 9 * step);
+            unsafe { SetWindowPos(self.h(), null_mut(), x, y, 0, 0, flags) };
+            sleep(Duration::from_millis(40));
+        }
+        sleep(Duration::from_millis(800));
+    }
+
+    fn is_above(self, other: Win) -> bool {
+        unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
+            unsafe { (*(out as *mut Vec<isize>)).push(w as isize) };
+            1
+        }
+        let mut all: Vec<isize> = Vec::new();
+        unsafe { EnumWindows(Some(each), (&raw mut all) as LPARAM) };
+        let depth = |w: Win| all.iter().position(|&x| x == w.0).expect("window is open");
+        depth(self) < depth(other)
+    }
+}
+
+fn find(class: &str) -> Win {
+    Win(unsafe { FindWindowW(wide(class).as_ptr(), null()) } as isize)
+}
+
+fn backdrop() -> Win {
+    // The window for outlines has the same class, and is owned by the backdrop.
+    let first = find("FractalWM.Backdrop");
+    let owner = unsafe { GetWindow(first.h(), GW_OWNER) } as isize;
+    if owner == 0 { first } else { Win(owner) }
+}
+
+#[track_caller]
+fn wait_until(what: &str, is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "waited for: {what}"
+        );
+        sleep(Duration::from_millis(40));
+    }
+}
+
+/// Windows that answer messages on a thread of their own, as an app's would.
+fn open_windows(desktop: usize, places: Vec<Edges>) -> Vec<Win> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        SetThreadDesktop(desktop as _);
+        let class = wide("FractalWM.Test");
+        let info = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: GetModuleHandleW(null()),
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassW(&info);
+        for (i, [l, t, r, b]) in places.into_iter().enumerate() {
+            let title = wide(&format!("Window {i}"));
+            let w = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                l,
+                t,
+                r - l,
+                b - t,
+                null_mut(),
+                null_mut(),
+                info.hInstance,
+                null(),
+            );
+            send.send(Win(w as isize)).unwrap();
+        }
+        drop(send);
+        let mut message: MSG = zeroed();
+        while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            DispatchMessageW(&message);
+        }
+    });
+    receive.iter().collect()
+}
+
+struct App {
+    process: HANDLE,
+    folder: PathBuf,
+}
+
+impl App {
+    fn start(desktop: &str) -> App {
+        let folder = std::env::temp_dir().join(format!("fractalwm-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The copy that watches for a kill inherits this too.
+        unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
+        let mut command = wide(&format!("\"{}\"", env!("CARGO_BIN_EXE_fractalwm")));
+        let mut desktop = wide(desktop);
+        unsafe {
+            let mut start: STARTUPINFOW = zeroed();
+            start.cb = size_of::<STARTUPINFOW>() as u32;
+            start.lpDesktop = desktop.as_mut_ptr();
+            let mut made: PROCESS_INFORMATION = zeroed();
+            let ok = CreateProcessW(
+                null(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                0,
+                null(),
+                null(),
+                &start,
+                &mut made,
+            );
+            assert!(ok != 0, "could not start FractalWM");
+            CloseHandle(made.hThread);
+            let app = App {
+                process: made.hProcess,
+                folder,
+            };
+            wait_until("FractalWM to start", || {
+                app.assert_running();
+                app.file().exists()
+            });
+            // The file comes just before it starts to listen.
+            sleep(Duration::from_millis(500));
+            app
+        }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.folder.join("FractalWM").join("windows.txt")
+    }
+
+    #[track_caller]
+    fn assert_running(&self) {
+        let state = unsafe { WaitForSingleObject(self.process, 0) };
+        assert_eq!(
+            state, WAIT_TIMEOUT,
+            "FractalWM stopped. Is another copy running?"
+        );
+    }
+
+    fn press(&self, shortcut: usize) {
+        unsafe { PostMessageW(find("FractalWM.Owner").h(), WM_HOTKEY, shortcut, 0) };
+    }
+
+    fn quit(&self) {
+        unsafe {
+            PostMessageW(find("FractalWM.Owner").h(), WM_CLOSE, 0, 0);
+            assert_eq!(WaitForSingleObject(self.process, 8000), WAIT_OBJECT_0);
+        }
+    }
+
+    fn kill(&self) {
+        unsafe {
+            TerminateProcess(self.process, 1);
+            WaitForSingleObject(self.process, 8000);
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.kill();
+        // The other copy needs the file to put the windows and the Windows settings back.
+        let start = Instant::now();
+        while self.file().exists() && start.elapsed() < Duration::from_secs(8) {
+            sleep(Duration::from_millis(40));
+        }
+        unsafe { CloseHandle(self.process) };
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Whether Windows itself docks windows that are dragged to a screen edge.
+fn windows_docks() -> bool {
+    let mut on = 0i32;
+    unsafe { SystemParametersInfoW(SPI_GETDOCKMOVING, 0, (&raw mut on).cast(), 0) };
+    on != 0
+}
+
+fn is_near(a: Edges, b: Edges) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 3)
+}
+
+// One test, because only one copy of FractalWM can run.
+#[test]
+fn docks_zooms_and_puts_everything_back() {
+    let name = "FractalWM-test";
+    let area = unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let desktop = CreateDesktopW(wide(name).as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+        assert!(!desktop.is_null(), "could not make a desktop to test on");
+        assert!(SetThreadDesktop(desktop) != 0);
+        let mut r: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0);
+        (edges(r), desktop as usize)
+    };
+    let ([left, top, right, bottom], desktop) = area;
+    let (width, middle) = (right - left, (left + right) / 2);
+    let windows = open_windows(
+        desktop,
+        vec![
+            [200, 150, 1000, 700],
+            [300, 200, 1050, 720],
+            [400, 100, 1000, 600],
+        ],
+    );
+    let [a, b, c] = windows[..] else {
+        panic!("three windows")
+    };
+    let all = || windows.iter().map(|w| w.edges()).collect::<Vec<_>>();
+    let before = all();
+    let is_back = || {
+        all()
+            .iter()
+            .zip(&before)
+            .all(|(is, was)| is_near(*is, *was))
+    };
+
+    let docks = windows_docks();
+
+    // Starting moves nothing.
+    let app = App::start(name);
+    assert_eq!(all(), before);
+
+    // The first window takes the left half, and the backdrop is below it.
+    a.drag_to_the_left_edge();
+    wait_until("the first window to dock", || {
+        let [l, t, r, b] = a.edges();
+        l - left < 30 && t - top < 30 && bottom - b < 30 && (r - middle).abs() < 30
+    });
+    wait_until("the backdrop", || a.is_above(backdrop()));
+
+    // The second one makes it three columns.
+    b.drag_to_the_left_edge();
+    wait_until("the second window to dock", || {
+        let [l, _, r, _] = b.edges();
+        l - left < 30 && (r - left - width / 3).abs() < 30
+    });
+    wait_until("the first window to make room", || {
+        (a.edges()[0] - left - width / 3).abs() < 30
+    });
+
+    // On its own, the window in use fills the screen and the others are covered.
+    app.press(FOCUSED);
+    wait_until("one window to fill the screen", || {
+        is_near(b.edges(), [left, top, right, bottom])
+    });
+    wait_until("the rest to be covered", || {
+        b.is_above(backdrop()) && backdrop().is_above(a) && backdrop().is_above(c)
+    });
+    app.press(EVERYTHING);
+    wait_until("everything to be back in view", || {
+        b.edges()[2] - left < width / 2 && a.is_above(backdrop())
+    });
+
+    // A minimised window gives its space away, and gets it back.
+    unsafe { ShowWindowAsync(b.h(), SW_MINIMIZE) };
+    wait_until("the neighbour to take the space", || {
+        a.edges()[0] - left < 30
+    });
+    unsafe { ShowWindowAsync(b.h(), SW_RESTORE) };
+    wait_until("the neighbour to give it back", || {
+        a.edges()[0] - left > 60 && b.edges()[0] - left < 30
+    });
+
+    // Maximising a docked window shows it on its own.
+    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+    wait_until("the maximised window to be on its own", || {
+        is_near(a.edges(), [left, top, right, bottom]) && unsafe { IsZoomed(a.h()) == 0 }
+    });
+
+    app.quit();
+    wait_until("every window to be back after quitting", is_back);
+    assert!(!app.file().exists());
+    assert_eq!(windows_docks(), docks);
+    drop(app);
+
+    // Killed halfway, the other copy puts everything back.
+    let app = App::start(name);
+    a.drag_to_the_left_edge();
+    wait_until("the first to dock again", || a.edges()[0] - left < 30);
+    c.drag_to_the_left_edge();
+    wait_until("both to dock", || {
+        c.edges()[0] - left < 30 && a.edges()[2] > a.edges()[0] && !is_back()
+    });
+    app.kill();
+    wait_until("every window to be back after a kill", is_back);
+    wait_until("the file to be gone", || !app.file().exists());
+    assert_eq!(windows_docks(), docks);
+
+    // A window that closes gives its space to the others, even in the middle of a drag.
+    drop(app);
+    let app = App::start(name);
+    a.drag_to_the_left_edge();
+    b.drag_to_the_left_edge();
+    wait_until("both to dock again", || a.edges()[0] - left > 60);
+    c.hold_at_the_left_edge();
+    wait_until("both to make room", || b.edges()[0] - left > 60);
+    unsafe { PostMessageW(c.h(), WM_CLOSE, 0, 0) };
+    wait_until("the room to close again", || b.edges()[0] - left < 30);
+    unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
+    wait_until("the neighbour to take the space", || {
+        a.edges()[0] - left < 30
+    });
+    app.assert_running();
+    app.quit();
+}
