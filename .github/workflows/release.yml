@@ -27,6 +27,6 @@ jobs:
         with:
           name: installer
       - run: |
-          $setup = "FractalWM-$($env:TAG.TrimStart('v'))-setup.exe"
+          $setup = "fractalWM-$($env:TAG.TrimStart('v'))-setup.exe"
           if (-not (Test-Path $setup)) { throw "The tag and the version in Cargo.toml differ: $(Get-Item *.exe)" }
           gh release create $env:TAG $setup --verify-tag --generate-notes

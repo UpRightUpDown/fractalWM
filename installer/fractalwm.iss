@@ -1,4 +1,4 @@
-; Builds the installer, for the current user only. FractalWM does not run as administrator, so it
+; Builds the installer, for the current user only. fractalWM does not run as administrator, so it
 ; does not need a folder that only administrators can change.
 ;
 ;   cargo build --release --locked
@@ -10,12 +10,12 @@
 [Setup]
 ; Never change this. Windows uses it to see that a new version replaces an old one.
 AppId={{6B0F7C1E-3D0B-4B52-9C55-2D9E6B0C7A41}
-AppName=FractalWM
+AppName=fractalWM
 AppVersion={#Version}
-AppVerName=FractalWM {#Version}
+AppVerName=fractalWM {#Version}
 AppPublisherURL=https://github.com/UpRightUpDown/fractalWM
 VersionInfoVersion={#Version}
-DefaultDirName={autopf}\FractalWM
+DefaultDirName={autopf}\fractalWM
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 DisableReadyPage=yes
@@ -25,26 +25,26 @@ MinVersion=10.0.22000
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\installer
-OutputBaseFilename=FractalWM-{#Version}-setup
+OutputBaseFilename=fractalWM-{#Version}-setup
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\fractalwm.exe
 WizardStyle=modern dynamic
 Compression=lzma2/max
 SolidCompression=yes
-; Windows' way to close apps ends FractalWM without letting it put the windows back. See QuitFractalWM.
+; Windows' way to close apps ends fractalWM without letting it put the windows back. See QuitfractalWM.
 CloseApplications=no
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\FractalWM"; Filename: "{app}\fractalwm.exe"
+Name: "{autoprograms}\fractalWM"; Filename: "{app}\fractalwm.exe"
 
 [Run]
-Filename: "{app}\fractalwm.exe"; Description: "Start FractalWM now. Nothing moves until you dock a window."; Flags: nowait postinstall skipifsilent
+Filename: "{app}\fractalwm.exe"; Description: "Start fractalWM now. Nothing moves until you dock a window."; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{localappdata}\FractalWM"
+Type: filesandordirs; Name: "{localappdata}\fractalWM"
 
 [Code]
 const
@@ -67,15 +67,15 @@ begin
   end;
 end;
 
-{ Asks FractalWM to quit the way its own menu does, so that it puts every window back first. }
-function QuitFractalWM: Boolean;
+{ Asks fractalWM to quit the way its own menu does, so that it puts every window back first. }
+function QuitfractalWM: Boolean;
 var
   Path: String;
   Owner: HWND;
   Tries: Integer;
 begin
   Path := ExpandConstant('{app}\fractalwm.exe');
-  Owner := FindWindowByClassName('FractalWM.Owner');
+  Owner := FindWindowByClassName('fractalWM.Owner');
   if Owner <> 0 then
     PostMessage(Owner, WM_CLOSE, 0, 0);
   Tries := WaitSeconds * 10;
@@ -89,20 +89,20 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not QuitFractalWM then
-    Result := 'FractalWM is still running. Right-click its icon by the clock, choose Quit FractalWM, and try again.';
+  if not QuitfractalWM then
+    Result := 'fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.';
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := QuitFractalWM;
+  Result := QuitfractalWM;
   if not Result then
-    SuppressibleMsgBox('FractalWM is still running. Right-click its icon by the clock, choose Quit FractalWM, and try again.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.', mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   { The menu item "Start when I sign in" writes this. }
   if Step = usPostUninstall then
-    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'FractalWM');
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'fractalWM');
 end;

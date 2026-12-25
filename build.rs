@@ -20,8 +20,8 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=installer/icon.ico");
     winresource::WindowsResource::new()
-        .set("ProductName", "FractalWM")
-        .set("FileDescription", "FractalWM")
+        .set("ProductName", "fractalWM")
+        .set("FileDescription", "fractalWM")
         .set_icon("installer/icon.ico")
         .set_manifest(MANIFEST)
         .compile()
