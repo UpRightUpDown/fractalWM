@@ -679,8 +679,34 @@ fn layouts_come_back() {
     let b = open(desktop, vec![("Window 1".into(), place)])[0];
     wait_until("the second to be back", || is_first(b) && is_second(a));
 
-    // Signing out closes every app, and the layout must not follow that.
+    // One that has its own place does not stand in the way of another that looks like it.
+    let twin = || open(desktop, vec![("Window 0".into(), place)])[0];
+    let docked = twin();
+    docked.drag_to_the_left_edge();
+    wait_until("the twin to dock", || is_first(docked) && is_second(b));
+    app.quit();
+    wait_until("the twin to be back", || is_near(docked.edges(), floats));
+    unsafe { PostMessageW(docked.h(), WM_CLOSE, 0, 0) };
+    let app = app.start_again();
+    wait_until("the two that are left", || is_first(b) && is_second(a));
+    let docked = twin();
+    wait_until("the twin to get its place", || {
+        is_first(docked) && is_second(b)
+    });
+    unsafe { PostMessageW(docked.h(), WM_CLOSE, 0, 0) };
+    wait_until("its space to be gone", || is_first(b) && is_second(a));
+
+    // Signing out closes every app, and the layout must not follow that. It has the last titles.
     sleep(Duration::from_millis(1500));
+    unsafe {
+        SendMessageW(
+            b.h(),
+            WM_SETTEXT,
+            0,
+            wide("Window 1, saved").as_ptr() as isize,
+        )
+    };
+    sleep(Duration::from_millis(500));
     unsafe { SendMessageW(find("fractalWM.Owner").h(), WM_ENDSESSION, 1, 0) };
     wait_until("both to be back for signing out", || {
         is_near(a.edges(), before[0]) && is_near(b.edges(), floats)
@@ -689,7 +715,7 @@ fn layouts_come_back() {
     sleep(Duration::from_millis(1500));
     app.kill();
     let saved = std::fs::read_to_string(app.layouts()).unwrap();
-    assert!(saved.contains("Window 0") && saved.contains("Window 1"));
+    assert!(saved.contains("Window 0") && saved.contains("Window 1, saved"));
 
     // Another program wrote nonsense.
     let nonsense = saved.replace("\t", "\t9");

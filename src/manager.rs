@@ -812,15 +812,7 @@ impl Manager {
         if waiting.is_empty() {
             return changed;
         }
-        let (mut open, mut fresh, mut all) = (Vec::new(), HashSet::new(), Vec::new());
-        if alike {
-            let desks = self
-                .screens
-                .iter()
-                .flat_map(|s| s.desks.values().chain([&s.desk]));
-            let windows = desks.flat_map(|desk| &desk.windows);
-            all.extend(windows.map(|(&w, window)| now_known(w, window)));
-        }
+        let (mut open, mut fresh) = (Vec::new(), HashSet::new());
         for s in &self.screens {
             for (&w, window) in &s.desk.windows {
                 if s.desk.layout.node_of(w).is_some() || self.desktops.is_current(w) == Some(false)
@@ -836,9 +828,9 @@ impl Manager {
         }
         // A window that never closed is certainly the same, however long it has been open.
         let mut found = saved::same(&waiting, &open);
-        // Another one is found by its looks, so nothing that is open may look like it. It has to be
-        // new as well, because the user may have put the others where they are.
-        for (id, w) in saved::pair(&waiting, &all) {
+        // Another one is found by its looks, so nothing else that floats here may look like it. It
+        // has to be new as well, because the user may have put the others where they are.
+        for (id, w) in saved::pair(&waiting, &open) {
             if fresh.contains(&w) && !found.iter().any(|(i, o)| *i == id || *o == w) {
                 found.push((id, w));
             }

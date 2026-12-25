@@ -697,6 +697,7 @@ impl Screen {
             let soon = Instant::now() + Duration::from_secs(10);
             let at = self.shared.save_at.get().unwrap_or(soon);
             self.shared.save_at.set(Some(at));
+            self.shared.is_changed.set(true);
         }
     }
 
