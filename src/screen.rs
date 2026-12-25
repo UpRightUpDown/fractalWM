@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fractalwm::camera::Camera;
+use fractalwm::camera::{Camera, left_of};
 use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, Tab, WindowId};
 use fractalwm::saved::{Board, Known};
 use fractalwm::scene::{
@@ -219,12 +219,17 @@ impl Desk {
     pub fn from_board(mut b: Board) -> Self {
         let mut camera = Camera::new(&b.layout);
         camera.views = b.views;
-        let before = b.layout.clone();
-        b.windows
-            .retain(|&w, k| !is_forgotten(k) || !b.layout.undock(w));
-        camera.follow(&before, &b.layout);
+        let mut resume = Some(b.at);
+        let forgotten = b.windows.iter().filter(|(_, k)| is_forgotten(k));
+        for w in forgotten.map(|(&w, _)| w).collect::<Vec<_>>() {
+            let before = b.layout.clone();
+            b.layout.undock(w);
+            b.windows.remove(&w);
+            camera.follow(&before, &b.layout);
+            resume = resume.and_then(|at| left_of(&before, &b.layout, at));
+        }
         Desk {
-            resume: Some(b.at).filter(|&at| at != b.layout.desktop()),
+            resume: resume.filter(|&at| at != b.layout.desktop()),
             camera,
             layout: b.layout,
             waiting: b.windows,
@@ -452,12 +457,14 @@ impl Screen {
             Command::Everything => self.look(|c, l| c.toggle(l.root(), l)),
             Command::Out => self.look(|c, l| c.step_out(l)),
             Command::In => {
-                let focused = self.focused_leaf();
-                self.look(|c, l| {
-                    if l.path(focused).contains(&c.at()) {
-                        c.step_in(l, focused);
-                    }
-                });
+                // With only pictures in view, the window in use may be somewhere else.
+                let (layout, at) = (&self.desk.layout, self.desk.camera.at());
+                let recent = self.desk.recent.iter().filter_map(|&w| layout.node_of(w));
+                let mut leaves = std::iter::once(self.focused_leaf()).chain(recent);
+                let is_here = |&id: &NodeId| layout.shows(id) && layout.path(id).contains(&at);
+                if let Some(leaf) = leaves.find(is_here) {
+                    self.look(|c, l| c.step_in(l, leaf));
+                }
             }
             Command::Sideways(side) => self.look(|c, l| c.sideways(l, side)),
             Command::Back => self.look(|c, l| c.back(l)),
@@ -1014,6 +1021,15 @@ impl Screen {
         }
     }
 
+    /// Whether a video or a game that fills this monitor is in use.
+    pub fn is_watching(&self) -> bool {
+        let front = win::foreground();
+        win::is_fullscreen(front, self.all)
+            && !win::is_shell(front)
+            && !self.stage.owns(front)
+            && self.has(front)
+    }
+
     pub fn show(&mut self, animate: bool) {
         self.let_go();
         let is_moved = self.desk.windows.values().any(|w| w.how != How::Real);
@@ -1037,12 +1053,7 @@ impl Screen {
         }
         let is_moving = |t: &Target| !is_near(self.desk.windows[&t.window].now, t.to);
         // The motion covers the screen, and that must not show over a video or a game.
-        let front = win::foreground();
-        let is_watching = win::is_fullscreen(front, self.all)
-            && !win::is_shell(front)
-            && !self.stage.owns(front)
-            && self.has(front);
-        let animate = animate && !is_watching && targets.iter().any(is_moving);
+        let animate = animate && !self.is_watching() && targets.iter().any(is_moving);
         // Before anything moves, because fractalWM can be killed at any point after this.
         self.save_places();
         if animate {
@@ -1280,6 +1291,7 @@ impl Screen {
             if is_home {
                 window.refused = 1;
                 window.go_home(w);
+                again = true;
             }
         }
         for (&w, window) in &mut self.desk.windows {
@@ -1347,7 +1359,9 @@ impl Screen {
                 && self.desk.layout.node_of(w).is_none()
                 && Some(w) != held
                 && !win::is_minimised(w);
-            if is_sent_home && (win::is_maximised(w) || is_near(win::bounds(w), window.home)) {
+            // One that was maximised may be as large as that and still not maximised again.
+            let is_in_place = || !window.place.maximised && is_near(win::bounds(w), window.home);
+            if is_sent_home && (win::is_maximised(w) || is_in_place()) {
                 window.ours = false;
             }
         }
@@ -1580,6 +1594,7 @@ impl Screen {
             && let Some(window) = self.desk.windows.get(&w)
         {
             window.go_home(w);
+            self.check_sizes = Some(Instant::now() + Duration::from_millis(250));
         }
         if came.is_some() && (cancelled || spot.is_none() && !stays) {
             return came;
@@ -1961,7 +1976,7 @@ impl Window {
     /// Float it at its own size. One that was maximised is maximised there.
     fn go_home(&self, w: WindowId) {
         if self.place.maximised {
-            self.place.apply(w);
+            self.place.moved_to(w, self.home).apply(w);
         } else {
             win::place(w, self.home, self.resizable);
         }

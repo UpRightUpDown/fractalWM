@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{env, fs, io};
 
-use fractalwm::layout::WindowId;
+use fractalwm::layout::{Rect, WindowId};
 use fractalwm::saved::{self, Board};
+use fractalwm::scene::float_place;
 use windows_sys::Win32::Foundation::{CloseHandle, POINT, RECT};
 use windows_sys::Win32::System::Threading::{
     INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
@@ -54,6 +55,27 @@ impl Place {
             process: win::process(w),
             maximised: false,
             normal: [r.left - dx, r.top - dy, r.right - dx, r.bottom - dy],
+        }
+    }
+
+    /// The same, but on the monitor that `home` is on. Windows maximises a window on the monitor
+    /// that has its normal place.
+    pub fn moved_to(&self, w: WindowId, home: Rect) -> Self {
+        let [left, top, right, bottom] = self.normal;
+        let normal = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let (from, to) = (win::screen_at(normal), win::screen_at(win::to_rect(home)));
+        if from == to {
+            return *self;
+        }
+        let normal = float_place(win::from_rect(normal), from.1, to.1).0;
+        Place {
+            maximised: self.maximised,
+            ..Place::at(w, win::to_rect(normal))
         }
     }
 

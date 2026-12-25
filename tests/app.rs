@@ -639,6 +639,12 @@ fn windows_come_back_in_the_state_they_were_in() {
     wait_until("it to be maximised after Esc", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
     dock();
+    // On its own it is as large as a maximised window, which must not pass for one.
+    app.press(FOCUSED);
+    wait_until("it to fill the screen", || {
+        a.edges()[2] - left > full[2] - full[0] - 60
+    });
+    sleep(Duration::from_millis(500));
     app.pick(FLOAT_ALL);
     wait_until("it to be maximised after floating", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
@@ -894,6 +900,9 @@ fn every_monitor_has_its_own_layout() {
     wait_until("each to be back once more", is_back);
 }
 
+/// What to pretend for a window that Windows shows on every virtual desktop.
+const ON_ALL_DESKTOPS: usize = 99;
+
 fn cloak(w: Win, on: bool) {
     let on = on as i32;
     unsafe { DwmSetWindowAttribute(w.h(), DWMWA_CLOAK as u32, (&raw const on).cast(), 4) };
@@ -909,16 +918,17 @@ fn every_virtual_desktop_has_its_own_layout() {
             [200, 150, 1000, 700],
             [300, 200, 1050, 720],
             [400, 100, 1000, 600],
+            [500, 300, 900, 650],
         ],
     );
-    let [a, b, c] = windows[..] else {
-        panic!("three windows")
+    let [a, b, c, everywhere] = windows[..] else {
+        panic!("four windows")
     };
     let all = || windows.iter().map(|w| w.edges()).collect::<Vec<_>>();
     let before = all();
     let name = wide("fractalWM.Desktop");
     let put = |w: Win, on: usize| unsafe { SetPropW(w.h(), name.as_ptr(), on as HANDLE) };
-    for (w, on) in [(a, 1), (b, 1), (c, 2)] {
+    for (w, on) in [(a, 1), (b, 1), (c, 2), (everywhere, ON_ALL_DESKTOPS)] {
         put(w, on);
     }
     cloak(c, true);
@@ -928,7 +938,7 @@ fn every_virtual_desktop_has_its_own_layout() {
     let go = |app: &App, to: usize, here: &[Win]| {
         app.pretend(&format!("desktop {to}"));
         for w in windows.iter() {
-            cloak(*w, !here.contains(w));
+            cloak(*w, *w != everywhere && !here.contains(w));
         }
     };
 
@@ -944,7 +954,7 @@ fn every_virtual_desktop_has_its_own_layout() {
         docked,
         "nothing moves on a desktop that is not in view"
     );
-    // One that has no windows at all.
+    // One that has no windows of its own.
     go(&app, 3, &[]);
     wait_until("an empty desktop to be bare", || !is_shown());
     go(&app, 1, &[a, b]);

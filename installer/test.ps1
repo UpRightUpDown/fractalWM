@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Setup)
 $ErrorActionPreference = 'Stop'
 
 $exe = "$env:LOCALAPPDATA\Programs\fractalWM\fractalwm.exe"
+$saved = "$env:LOCALAPPDATA\fractalWM"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 if (Test-Path $exe) { throw "fractalWM is already installed here: $exe" }
 
@@ -25,24 +26,37 @@ function Start-Installed {
     # Its hidden window has to exist before anything can ask it to quit.
     Start-Sleep -Seconds 2
 }
-function Assert-Quit { Assert 'it was asked to quit' (-not (Get-Process fractalwm -ErrorAction Ignore)) }
+function Assert-Quit {
+    Assert 'it does not run' (-not (Get-Process fractalwm -ErrorAction Ignore))
+    # It removes this file itself. After a kill of both copies the file is still there.
+    Assert 'it was asked to quit' (-not (Test-Path "$saved\windows.txt"))
+}
 
 Install
 Assert 'the program is in place' (Test-Path $exe)
 Assert 'it is in the Start menu' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\fractalWM.lnk")
+
+# A layout of a monitor that is not here. It has to be there still after an update.
+$day = [int][Math]::Floor(([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalDays)
+$layout = 'fractalWM layouts 1', "board`tsome desktop`tsome monitor`t0", "row`t1`t2", "desktop`t0.5",
+    "stack`t0.5`t1`t0", "window`thidden`t1`t1`t1`t$day`tprogram`tclass`tkept title"
+New-Item $saved -ItemType Directory -Force | Out-Null
+[IO.File]::WriteAllText("$saved\layouts.txt", ($layout -join "`n") + "`n")
 Start-Installed
 
 Install
 Assert-Quit
+Assert 'the saved layout is kept' ([IO.File]::ReadAllText("$saved\layouts.txt").Contains('kept title'))
 Start-Installed
 
 # A new Windows account may not have this key yet.
 if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
 New-ItemProperty $run -Name fractalWM -Value "`"$exe`"" -Force | Out-Null
-Start-Process "$(Split-Path $exe)\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+$done = Start-Process "$(Split-Path $exe)\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+Assert 'the uninstaller succeeds' ($done.ExitCode -eq 0)
 # The uninstaller hands over to a copy of itself, so its own end comes a little early.
 for ($i = 0; $i -lt 100 -and (Test-Path (Split-Path $exe)); $i++) { Start-Sleep -Milliseconds 100 }
 Assert-Quit
 Assert 'the program is gone' (-not (Test-Path (Split-Path $exe)))
-Assert 'its saved files are gone' (-not (Test-Path "$env:LOCALAPPDATA\fractalWM"))
+Assert 'its saved files are gone' (-not (Test-Path $saved))
 Assert 'it does not start at sign-in' (-not (Get-ItemProperty $run).PSObject.Properties['fractalWM'])

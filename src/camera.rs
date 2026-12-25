@@ -160,17 +160,9 @@ impl Camera {
     /// Keep showing the same thing after the layout changed from `before` to `after`.
     pub fn follow(&mut self, before: &Layout, after: &Layout) {
         self.views.retain_mut(|v| {
-            if v.node == before.root() {
-                v.node = after.root();
-            } else if !after.has(v.node) {
-                // A space with one child left dissolves into that child.
-                let children = before.children(v.node);
-                match children.into_iter().find(|&id| after.has(id)) {
-                    Some(left) => v.node = left,
-                    None => return false,
-                }
-            }
-            true
+            let left = left_of(before, after, v.node);
+            v.node = left.unwrap_or(v.node);
+            left.is_some()
         });
         // The root gets a new id when the tree grows or shrinks at the top. It is still everything.
         for id in self
@@ -200,6 +192,19 @@ impl Camera {
         };
         self.at = left.or_else(around).unwrap_or(after.root());
     }
+}
+
+/// What is left of a node after the layout changed. A space with one child left dissolves into that
+/// child, also when it is minimised or not open yet.
+pub fn left_of(before: &Layout, after: &Layout, node: NodeId) -> Option<NodeId> {
+    if node == before.root() {
+        return Some(after.root());
+    }
+    if after.has(node) {
+        return Some(node);
+    }
+    let children = before.all_children(node);
+    children.into_iter().find(|&id| after.has(id))
 }
 
 /// Levels in which everything else is minimised look the same, so nobody should step through them.

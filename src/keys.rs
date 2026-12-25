@@ -1,5 +1,7 @@
 //! The keyboard shortcuts.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use fractalwm::layout::Side;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -113,19 +115,25 @@ pub fn register(owner: HWND) -> Option<String> {
     (!out.is_empty()).then(|| out.join(" "))
 }
 
+/// The shortcuts for views that work now, one bit for each.
+static VIEW_KEYS: AtomicU32 = AtomicU32::new(0);
+
 /// Take the shortcuts for the first `count` views, and leave the others to other apps.
 pub fn register_views(owner: HWND, count: usize) {
+    let mut working = 0;
     for i in 0..DIGITS {
         unsafe { UnregisterHotKey(owner, (VIEWS + i) as i32) };
-        if i < count && view_key(i).is_some() {
-            add(owner, VIEWS + i, CTRL_ALT, digit(i));
+        if i < count && !types_something(digit(i)) && add(owner, VIEWS + i, CTRL_ALT, digit(i)) {
+            working |= 1 << i;
         }
     }
+    VIEW_KEYS.store(working, Ordering::Relaxed);
 }
 
 /// The shortcut to show beside a view in the menu.
 pub fn view_key(view: usize) -> Option<String> {
-    (view < DIGITS && !types_something(digit(view))).then(|| format!("Ctrl+Alt+{}", view + 1))
+    let is_working = view < DIGITS && VIEW_KEYS.load(Ordering::Relaxed) & (1 << view) != 0;
+    is_working.then(|| format!("Ctrl+Alt+{}", view + 1))
 }
 
 fn digit(view: usize) -> u16 {

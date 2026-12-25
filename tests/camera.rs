@@ -153,6 +153,20 @@ fn stepping_out_skips_levels_that_look_the_same() {
 }
 
 #[test]
+fn a_saved_view_stays_with_a_window_that_is_minimised() {
+    let mut l = nested();
+    let mut c = Camera::new(&l);
+    let b = node(&l, B);
+    c.save_view("Row", l.parent(b).unwrap());
+    l.set_hidden(B, true);
+    let before = l.clone();
+    l.undock(C);
+    c.follow(&before, &l);
+    assert_eq!(c.views.len(), 1);
+    assert_eq!(c.views[0].node, b);
+}
+
+#[test]
 fn saved_views_follow_their_place_until_it_is_gone() {
     let mut l = nested();
     let mut c = Camera::new(&l);

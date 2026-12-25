@@ -264,7 +264,9 @@ unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         if code >= 0
             && wp as u32 == WM_MOUSEWHEEL
             && held(VK_MENU)
-            && !held(VK_CONTROL)
+            && ![VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]
+                .into_iter()
+                .any(held)
             && is_zoomable(win::cursor())
         {
             // SAFETY: for this hook and message, `lp` points to an MSLLHOOKSTRUCT.

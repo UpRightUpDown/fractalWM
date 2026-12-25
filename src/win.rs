@@ -35,6 +35,13 @@ use windows_sys::core::GUID;
 use crate::events;
 
 /// The shell's own windows, which look like app windows to the other checks.
+/// The taskbar, and what opens from it for the icons that don't fit.
+const TASKBAR_CLASSES: [&str; 4] = [
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForXamlIslands",
+];
 const SHELL_CLASSES: [&str; 7] = [
     "Progman",
     "WorkerW",
@@ -349,6 +356,10 @@ pub fn is_shell(w: WindowId) -> bool {
     SHELL_CLASSES.contains(&class(w).as_str())
 }
 
+pub fn is_taskbar(w: WindowId) -> bool {
+    TASKBAR_CLASSES.contains(&class(w).as_str())
+}
+
 /// A video or game that covers the whole monitor, without a title bar.
 pub fn is_fullscreen(w: WindowId, all: Rect) -> bool {
     let b = bounds(w);
@@ -518,13 +529,13 @@ impl Desktops {
         manager
     }
 
-    /// Ask Windows something. It passes the question on to Explorer, so after that restarts it
-    /// takes a new one of these. Returns what Windows returns.
+    /// Ask Windows something. It passes the question on to Explorer, so it takes a new one of these
+    /// after that restarts, or when it was not there yet. Returns what Windows returns.
     fn ask(&self, question: impl Fn(*mut c_void) -> i32) -> i32 {
         const SERVER_UNAVAILABLE: i32 = 0x800706ba_u32 as i32;
         const DISCONNECTED: i32 = 0x80010108_u32 as i32;
         let ask = || match self.0.get() {
-            none if none.is_null() => -1,
+            none if none.is_null() => SERVER_UNAVAILABLE,
             manager => question(manager),
         };
         match ask() {
@@ -540,7 +551,7 @@ impl Desktops {
     pub fn is_current(&self, w: WindowId) -> Option<bool> {
         #[cfg(debug_assertions)]
         if let Some((is, now)) = pretend::desktop(w) {
-            return Some(is == now);
+            return Some(is.is_none_or(|is| is == now));
         }
         type IsCurrent = unsafe extern "system" fn(*mut c_void, HWND, *mut i32) -> i32;
         let current = Cell::new(1);
@@ -558,7 +569,7 @@ impl Desktops {
     pub fn id_of(&self, w: WindowId) -> Option<String> {
         #[cfg(debug_assertions)]
         if let Some((is, _)) = pretend::desktop(w) {
-            return Some(is);
+            return is;
         }
         type DesktopOf = unsafe extern "system" fn(*mut c_void, HWND, *mut GUID) -> i32;
         let id = Cell::new(GUID::from_u128(0));
@@ -621,11 +632,12 @@ mod pretend {
         (!found.is_empty()).then_some(found)
     }
 
-    /// The desktop a window says it is on, and the one in view.
-    pub fn desktop(w: WindowId) -> Option<(String, String)> {
+    /// The desktop a window says it is on, if it is not on all of them, and the one in view.
+    pub fn desktop(w: WindowId) -> Option<(Option<String>, String)> {
+        const ALL: usize = 99;
         let lines = lines()?;
         let now = lines.iter().find(|l| l[0] == "desktop")?.get(1)?.clone();
         let is = unsafe { GetPropW(hwnd(w), wide("fractalWM.Desktop").as_ptr()) } as usize;
-        (is != 0).then_some((is.to_string(), now))
+        (is != 0).then(|| ((is != ALL).then(|| is.to_string()), now))
     }
 }

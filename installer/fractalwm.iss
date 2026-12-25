@@ -41,7 +41,7 @@ Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\fractalWM"; Filename: "{app}\fractalwm.exe"
 
 [Run]
-Filename: "{app}\fractalwm.exe"; Description: "Start fractalWM now. Nothing moves until you dock a window."; Flags: nowait postinstall skipifsilent
+Filename: "{app}\fractalwm.exe"; Description: "Start fractalWM now"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\fractalWM"

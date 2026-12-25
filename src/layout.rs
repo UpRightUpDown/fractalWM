@@ -244,12 +244,20 @@ impl Layout {
 
     /// The children of a split that take up space. Empty for a leaf.
     pub fn children(&self, id: NodeId) -> Vec<NodeId> {
+        self.children_that(id, Node::shows)
+    }
+
+    /// With those that take up no space, because their windows are minimised or not open yet.
+    pub fn all_children(&self, id: NodeId) -> Vec<NodeId> {
+        self.children_that(id, |_| true)
+    }
+
+    fn children_that(&self, id: NodeId, is_wanted: impl Fn(&Node) -> bool) -> Vec<NodeId> {
         match self.root.find(id).map(|n| &n.kind) {
-            Some(Kind::Split { children, .. }) => children
-                .iter()
-                .filter(|c| c.node.shows())
-                .map(|c| c.node.id)
-                .collect(),
+            Some(Kind::Split { children, .. }) => {
+                let nodes = children.iter().map(|c| &c.node);
+                nodes.filter(|n| is_wanted(n)).map(|n| n.id).collect()
+            }
             _ => Vec::new(),
         }
     }

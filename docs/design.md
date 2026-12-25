@@ -32,7 +32,7 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 
 ## Rules that keep windows safe
 
-- **No window is ever hidden.** A window that is out of view sits below the backdrop. If fractalWM dies, the backdrop goes with it and every window is still there.
+- **No window is ever hidden.** A window that is out of view sits below the backdrop. If fractalWM dies, the backdrop goes with it and every window is still there. The Desktop on its own has no backdrop, so docked windows are moved past the edge of the screen then. The second copy brings them back, and if that is gone too, the next start does.
 - **fractalWM tracks which windows it has moved.** A window it has not moved is the user's, so its place is read again just before the first move. A floating window that is back home is the user's again.
 - **The places of the windows are saved before anything moves**, in `%LOCALAPPDATA%\fractalWM\windows.txt`. A second copy of the program waits for the first to end. If the file is still there by then, it puts the windows back.
 - **Only windows that fractalWM moved are put back.** The user may have moved the others since. A window that its app hides, or that goes to another virtual desktop, is put back at once.
@@ -42,7 +42,7 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **A save that fails is tried again.** An antivirus scan can hold a file for a moment, and Windows doesn't let it change then. At the end, fractalWM waits up to three seconds for that, after the windows are back.
 - **A saved file is not trusted.** Other programs of the user can write to it. A layout that makes no sense is left out, and there are limits to the size of the file, the depth and the number of windows. Windows that are missing are hidden in the layout, so they take no space.
 - **A saved layout that can't be used is kept**, as `layouts.old`, because the next save would write over it.
-- **A window that was maximised is maximised again** when it floats at home, with the normal size it had. Moving it on the Desktop gives it a new size, as it does without fractalWM.
+- **A window that was maximised is maximised again** when it floats at home, with the normal size it had. Moving it on the Desktop gives it a new size, as it does without fractalWM. If its app hides it, only its normal size comes back, because Windows shows a window that it maximises.
 - **Windows does not get to raise the backdrop.** It would do that when the user clicks it, and hide the windows in use or the rows of tabs.
 - **A window on a virtual desktop that is not in view stays where it is.** fractalWM only moves it when the user is there, or to put it back at the end.
 - **Windows on an unplugged monitor are let go.** Its layouts are saved under Windows' name for that monitor, and wait until it is back. Only a window that never closed goes back to its place there at any time. For another one, the rules for a saved layout hold.

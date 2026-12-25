@@ -22,6 +22,8 @@ jobs:
       # Three docked columns need a screen this wide. The runner starts with a smaller one.
       - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - run: cargo test --locked
+      # What people get is a release build, so that one has to put windows back too.
+      - run: cargo test --release --locked --test app
       - run: cargo build --release --locked
       - run: iscc /Qp installer\fractalwm.iss
       - run: installer\test.ps1 (Get-Item target\installer\*.exe).FullName

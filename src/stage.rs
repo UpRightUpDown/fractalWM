@@ -2,7 +2,7 @@
 //! ones that are not, and shows live pictures of those on top of the user's own wallpaper.
 //!
 //! No window is ever hidden by a call, only covered. If fractalWM dies the backdrop goes with it
-//! and every window is still there.
+//! and every window is still there. Only the Desktop on its own goes without it.
 
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};

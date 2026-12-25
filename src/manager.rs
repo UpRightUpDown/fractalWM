@@ -93,9 +93,10 @@ impl Manager {
         &self.shared.tray
     }
 
-    /// The monitors on which there is somewhere to zoom to.
+    /// The monitors on which there is somewhere to zoom to. A game or a video gets the wheel itself.
     pub fn zoomable(&self) -> Vec<Rect> {
-        let active = self.screens.iter().filter(|s| s.is_active());
+        let is_free = |s: &&Screen| s.is_active() && !s.is_watching();
+        let active = self.screens.iter().filter(is_free);
         active.map(|s| s.all).collect()
     }
 
@@ -227,7 +228,9 @@ impl Manager {
     fn active(&self) -> usize {
         let now = top_owner(win::foreground());
         let owning = self.screens.iter().position(|s| s.stage.owns(now));
-        let pointer = || self.at(win::cursor()).filter(|_| now != 0);
+        // After a click on the icon by the clock, the pointer says nothing.
+        let is_tray = win::is_taskbar(now) || now == self.tray().owner() as WindowId;
+        let pointer = || self.at(win::cursor()).filter(|_| now != 0 && !is_tray);
         let i = self.holding(now).or(owning).or_else(pointer);
         i.unwrap_or(self.last).min(self.screens.len() - 1)
     }
@@ -618,13 +621,15 @@ impl Manager {
             let known = |w: &WindowId| self.desktops.is_current(*w) == Some(is);
             windows.iter().copied().filter(known).collect::<Vec<_>>()
         };
-        let (here, away) = (that(true), that(false));
+        let (mut here, away) = (that(true), that(false));
         for w in here.iter().filter(|&&w| win::is_cloaked(w)) {
             self.remove(*w);
         }
+        // A window that shows on every desktop doesn't make this one the desktop it was.
+        here.retain(|&w| self.desktops.id_of(w).is_some());
         match self.desktop_in_view() {
             Some(id) if id != self.desktop => self.go_to_desktop(id),
-            // Nothing is open here, so nothing can say which desktop this is.
+            // Nothing is open only here, so nothing can say which desktop this is.
             None if here.is_empty() && !away.is_empty() => self.go_to_desktop(String::new()),
             // Moved to another desktop on their own.
             _ => away.into_iter().for_each(|w| self.remove(w)),
