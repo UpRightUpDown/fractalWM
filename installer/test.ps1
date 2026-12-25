@@ -36,6 +36,8 @@ Install
 Assert-Quit
 Start-Installed
 
+# A new Windows account may not have this key yet.
+if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
 New-ItemProperty $run -Name fractalWM -Value "`"$exe`"" -Force | Out-Null
 Start-Process "$(Split-Path $exe)\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
 # The uninstaller hands over to a copy of itself, so its own end comes a little early.

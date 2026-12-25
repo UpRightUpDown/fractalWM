@@ -31,7 +31,7 @@ UninstallDisplayIcon={app}\fractalwm.exe
 WizardStyle=modern dynamic
 Compression=lzma2/max
 SolidCompression=yes
-; Windows' way to close apps ends fractalWM without letting it put the windows back. See QuitfractalWM.
+; Windows' way to close apps ends fractalWM without letting it put the windows back. See AskToQuit.
 CloseApplications=no
 
 [Files]
@@ -68,7 +68,7 @@ begin
 end;
 
 { Asks fractalWM to quit the way its own menu does, so that it puts every window back first. }
-function QuitfractalWM: Boolean;
+function AskToQuit: Boolean;
 var
   Path: String;
   Owner: HWND;
@@ -89,13 +89,13 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not QuitfractalWM then
+  if not AskToQuit then
     Result := 'fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.';
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := QuitfractalWM;
+  Result := AskToQuit;
   if not Result then
     SuppressibleMsgBox('fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.', mbError, MB_OK, IDOK);
 end;
