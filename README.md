@@ -1,5 +1,79 @@
-# FractalWM
+# fractalWM
 
-A window manager for Windows. Windows tile side by side, any space can hold more spaces, and you zoom between them.
+A window manager for Windows. You dock windows beside each other, dock more windows inside the space of one of those, as deep as you like, and zoom between the levels. When you zoom out, a window that no longer fits turns into a live picture of itself, so you can still see what it is doing. Click the picture to zoom back in.
 
-It is inspired by TrellisWM for Mac and is not connected to it. The code is written from scratch.
+The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. fractalWM is written from scratch and shares no code with it.
+
+## Install it
+
+You need Windows 11.
+
+1. Download `fractalWM-1.0.0-setup.exe` from the [latest release](https://github.com/UpRightUpDown/fractalWM/releases/latest).
+2. Run it. It installs for you only, so it does not ask for an administrator.
+3. Windows may say that it protected your PC, because the file is not signed: that needs a certificate that costs money every year. Click **More info**, then **Run anyway**.
+
+To update, run the setup file of the new version. It quits fractalWM first, which puts your windows back. To remove it, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
+
+## Run it
+
+Open fractalWM from the Start menu. The first time, nothing moves when it starts. After that, the layout you had comes back. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
+
+## Use it
+
+| To do this | Do this |
+|---|---|
+| Dock a window | Drag it to an edge of the screen, or to an edge of another window |
+| Nest a window | Drag it to an edge of a docked window that runs the other way |
+| Let windows share a place, as tabs | Drag a window to the middle of a docked one |
+| Show another tab | Click it, or Ctrl+Alt+Page Down or Page Up |
+| Take a window out of the tabs | Drag its tab away, or drag the window |
+| Float a window again | Drag it onto the Desktop, the space where windows float |
+| Move a window that is a picture | Drag the picture. It docks the same way |
+| Call off a drag, of a window, a picture or a gap | Press Esc |
+| See everything, or go back | Ctrl+Alt+Space, or click the icon by the clock |
+| Go to a window | Click its picture |
+| Step out or in one level | Ctrl+Alt+Up or Down, or Alt and scroll |
+| Go sideways | Ctrl+Alt+Left or Right. Add Shift to Up or Down to go up or down |
+| Go back or forward | Ctrl+Alt+[ or ] |
+| Show one window on its own, or go back | Ctrl+Alt+Enter, or maximise it |
+| Give what you see a name, to come back to it | Saved views, then Save this view, in the menu of the icon by the clock |
+| Go to a saved view | Ctrl+Alt+1 to 9 for the first nine, or the menu |
+| Resize two neighbours | Drag the gap between them |
+| Start fractalWM when you sign in, or stop that | Start when I sign in, in the menu. It is off at first |
+
+Every monitor has its own layout, and so does every virtual desktop. A window that you show on all virtual desktops can have a place on each. Drag a window to another monitor to dock it there. Shortcuts are for the monitor with the window in use. When you unplug a monitor, its windows float on the ones that are left, and they go back to their places when you plug it in again.
+
+Quit from the menu, and every window goes back to where it was. The same happens if fractalWM is killed, because a second copy of it waits for that.
+
+The layout comes back when you start fractalWM again, also after a restart of the PC. A window that is still open, or opens again, gets its place back if fractalWM is sure which one it was: the same program, with the same title, and no other floating window or empty place like it. Any other window floats. A window has to open while fractalWM runs, or be open when it starts, and it gets its place in the first 30 seconds only, so a window you are already using is never pulled away. A place that nobody comes back to is forgotten after 30 days.
+
+A saved view follows its window or space when that moves in the layout, and is gone when its last window closes or floats. Views come back with the layout.
+
+On many keyboards, Ctrl and Alt together are the same as Alt Gr, which types characters such as { and @. fractalWM leaves those alone, and a notice at the start says which shortcuts that costs you. The menu and its list of shortcuts only show the ones that work.
+
+fractalWM keeps the layout in `%LOCALAPPDATA%\fractalWM\layouts.txt`, with the title and the program of each window in it. The file stays on your PC.
+
+Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. fractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends. While the window you use is maximised, the Windows key and an arrow still work on it.
+
+## What it does not do yet
+
+- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
+
+## Work on it
+
+[docs/design.md](docs/design.md) explains how it works and what it looks like. You need [Rust](https://rustup.rs) and the Windows SDK. To build and start it:
+
+```
+cargo build --release
+target\release\fractalwm.exe
+```
+
+Before you push:
+
+```
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+`tests/app.rs` runs the real program with windows of its own on a separate desktop that you can't see, so it does not touch your windows. Quit fractalWM first, because only one copy can run.

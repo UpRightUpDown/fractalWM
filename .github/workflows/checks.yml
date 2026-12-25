@@ -1,0 +1,34 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # The release runs these too.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # Three docked columns need a screen this wide. The runner starts with a smaller one.
+      - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - run: cargo test --locked
+      # What people get is a release build, so that one has to put windows back too.
+      - run: cargo test --release --locked --test app
+      - run: cargo build --release --locked
+      - run: iscc /Qp installer\fractalwm.iss
+      - run: installer\test.ps1 (Get-Item target\installer\*.exe).FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: target/installer/*.exe
+          if-no-files-found: error
