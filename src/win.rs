@@ -144,6 +144,23 @@ pub fn screen_at(r: RECT) -> (Rect, Rect) {
     }
 }
 
+/// The same, or a monitor that a test pretends.
+pub fn monitor_at(r: RECT) -> (Rect, Rect) {
+    #[cfg(debug_assertions)]
+    if let Some(monitors) = pretend::monitors() {
+        let (x, y) = from_rect(r).center();
+        let far = |m: &Monitor| {
+            let (near_x, near_y) = m.all.nearest((x, y));
+            (x - near_x).hypot(y - near_y)
+        };
+        let nearest = monitors
+            .into_iter()
+            .min_by(|a, b| far(a).total_cmp(&far(b)));
+        return nearest.map(|m| (m.all, m.area)).expect("at least one");
+    }
+    screen_at(r)
+}
+
 /// The right edge of the rightmost monitor.
 pub fn far_right() -> f64 {
     unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN)) as f64 }

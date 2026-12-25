@@ -26,6 +26,8 @@ const USABLE: (f64, f64) = (400.0, 240.0);
 const MOTION: Duration = Duration::from_millis(240);
 /// How long a dragged window stays over a new spot before the others make room.
 const DWELL: Duration = Duration::from_millis(90);
+/// How long Windows may take to give a window its size back after Esc.
+const UNSURE: Duration = Duration::from_millis(200);
 /// Closing a window makes Windows activate another one. Within this time that is not the user.
 const AFTER_CLOSE: Duration = Duration::from_millis(400);
 
@@ -196,6 +198,14 @@ impl Shared {
                         Your layout may not come back next time.";
             self.tray.notice("fractalWM can't save its files", text);
         }
+    }
+
+    /// The title of a docked window changed. Some apps do that all the time.
+    pub fn save_title(&self) {
+        self.is_changed.set(true);
+        let soon = Instant::now() + Duration::from_secs(10);
+        let at = self.save_at.get().unwrap_or(soon);
+        self.save_at.set(Some(at));
     }
 
     pub fn save_soon(&self) {
@@ -696,11 +706,7 @@ impl Screen {
                 let soon = Instant::now() + Duration::from_millis(100);
                 self.redraw.get_or_insert(soon);
             }
-            // The title is in the saved layout. Some apps change it all the time.
-            let soon = Instant::now() + Duration::from_secs(10);
-            let at = self.shared.save_at.get().unwrap_or(soon);
-            self.shared.save_at.set(Some(at));
-            self.shared.is_changed.set(true);
+            self.shared.save_title();
         }
     }
 
@@ -1667,7 +1673,7 @@ impl Screen {
                     self.moved(w, is);
                 } else if d.was_maximised && !win::is_maximised(w) {
                     // Cancelled at once. It gets its size back, as below.
-                    self.maximise_again(w);
+                    self.send_home(w);
                 }
                 self.let_go();
                 self.save_places();
@@ -1702,11 +1708,11 @@ impl Screen {
             .as_ref()
             .is_none_or(|c| c.before.0.node_of(w).is_none());
         let stays = spot.is_none() && !was_docked && was_floating && is_free;
-        if cancelled && d.was_maximised {
-            self.maximise_again(w);
-        }
         if came.is_some() && (cancelled || spot.is_none() && !stays) {
             return came;
+        }
+        if cancelled && d.was_maximised {
+            self.send_home(w);
         }
         if (spot == Some(Drop::Float) || stays) && !cancelled {
             let size = self.desk.windows.get(&w).map(|w| (w.home.w, w.home.h));
@@ -1732,17 +1738,17 @@ impl Screen {
         None
     }
 
-    /// After Esc. Windows can be so late with the size it gives back that this comes first, so look
-    /// again when that must be over.
-    fn maximise_again(&mut self, w: WindowId) {
+    /// After a drag that comes to nothing. Windows can be so late with the size it gives back after
+    /// Esc that this comes first, so look again when that must be over.
+    fn send_home(&mut self, w: WindowId) {
         let Some(window) = self.desk.windows.get_mut(&w) else {
             return;
         };
         let now = Instant::now();
         window.go_home(w);
-        window.unsure = Some(now + Duration::from_millis(200));
+        window.unsure = Some(now + UNSURE);
         window.refused = 0;
-        self.check_sizes = Some(now + Duration::from_millis(250));
+        self.check_sizes = Some(now + UNSURE + Duration::from_millis(50));
     }
 
     /// The user goes on with a drag on another monitor. Returns the drag and its window, with the
@@ -1790,8 +1796,13 @@ impl Screen {
     pub fn take_back(&mut self, w: WindowId, mut window: Window, came: Came) {
         window.home = came.home;
         window.asked = came.home;
+        window.unsure = Some(Instant::now() + UNSURE);
         self.adopt(w, window);
         self.restore_layout(came.before);
+        // On the bare Desktop, nothing else brings it back.
+        if !self.stage.is_visible() {
+            self.send_home(w);
+        }
         self.claim = true;
     }
 

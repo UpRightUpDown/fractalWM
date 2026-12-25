@@ -1044,9 +1044,39 @@ fn every_monitor_has_its_own_layout() {
     });
     app.quit();
     wait_until("each to be back on its own monitor", is_back);
+    let saved = std::fs::read_to_string(app.layouts()).unwrap();
+
+    // A maximised window that comes back after Esc is maximised on its own monitor again.
+    std::fs::remove_file(app.layouts()).unwrap();
+    let app = app.start_again();
+    let is_maximised = || unsafe { IsZoomed(b.h()) != 0 };
+    let own = normal(b);
+    unsafe { ShowWindowAsync(b.h(), SW_MAXIMIZE) };
+    wait_until("it to be maximised", is_maximised);
+    sleep(Duration::from_millis(500));
+    let (full, flags) = (b.edges(), SWP_NOZORDER | SWP_NOACTIVATE);
+    for a_is_docked in [false, true] {
+        if a_is_docked {
+            a.drag_to_the_left_edge();
+            wait_until("the first to dock once more", || a.edges()[0] - left < 30);
+        }
+        b.tell(EVENT_SYSTEM_MOVESIZESTART);
+        unsafe { ShowWindowAsync(b.h(), SW_RESTORE) };
+        b.move_to_the_left_edge();
+        sleep(Duration::from_millis(600));
+        let [x, y, r, d] = [full[0] - 2, full[1], full[2] + 2, full[3] + 2];
+        unsafe { SetWindowPos(b.h(), null_mut(), x, y, r - x, d - y, flags) };
+        b.tell(EVENT_SYSTEM_MOVESIZEEND);
+        wait_until("it to be maximised after Esc", is_maximised);
+        sleep(Duration::from_millis(600));
+        assert!(is_maximised() && is_near(normal(b), own), "{:?}", normal(b));
+    }
+    app.quit();
+    unsafe { ShowWindowAsync(b.h(), SW_RESTORE) };
+    wait_until("each to be back on its own monitor again", is_back);
+    std::fs::write(app.layouts(), &saved).unwrap();
 
     // Both saved layouts can want the same windows. Each goes to the monitor that it is on.
-    let saved = std::fs::read_to_string(app.layouts()).unwrap();
     let mut lines = saved.lines();
     let (first, board) = (lines.next().unwrap(), lines.collect::<Vec<_>>().join("\n"));
     let on = |name: &str| board.replace("\tOne\t", &format!("\t{name}\t"));
@@ -1230,7 +1260,15 @@ fn every_virtual_desktop_has_its_own_layout() {
     wait_until("the first to be bare", || !is_shown());
     b.drag_to_the_left_edge();
     wait_until("the last one to dock", || is_docked(b));
-    app.quit();
+    // Signing out saves the last titles, also on a desktop that is not in view.
+    sleep(Duration::from_millis(1500));
+    let title = wide("Window 2, saved");
+    unsafe { SendMessageW(c.h(), WM_SETTEXT, 0, title.as_ptr() as isize) };
+    sleep(Duration::from_millis(500));
+    unsafe { SendMessageW(find("fractalWM.Owner").h(), WM_ENDSESSION, 1, 0) };
+    app.kill();
+    let saved = std::fs::read_to_string(app.layouts()).unwrap();
+    assert!(saved.contains("Window 2, saved"));
     wait_until("all of them to be back", || {
         all()
             .iter()

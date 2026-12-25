@@ -71,7 +71,7 @@ impl Place {
             right,
             bottom,
         };
-        let (from, to) = (win::screen_at(normal), win::screen_at(win::to_rect(home)));
+        let (from, to) = (win::monitor_at(normal), win::monitor_at(win::to_rect(home)));
         if from == to {
             return *self;
         }

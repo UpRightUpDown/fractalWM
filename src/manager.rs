@@ -248,6 +248,12 @@ impl Manager {
         self.screens.iter().position(has)
     }
 
+    /// Whether it has a place on a virtual desktop that is not in view.
+    fn is_docked_elsewhere(&self, w: WindowId) -> bool {
+        let mut desks = self.screens.iter().flat_map(|s| s.desks.values());
+        desks.any(|d| d.layout.node_of(w).is_some())
+    }
+
     fn at(&self, point: (f64, f64)) -> Option<usize> {
         self.screens.iter().position(|s| s.all.contains(point))
     }
@@ -457,6 +463,8 @@ impl Manager {
                 self.expect();
                 if let Some(i) = self.holding(w) {
                     self.screens[i].renamed(w);
+                } else if self.is_docked_elsewhere(w) {
+                    self.shared.save_title();
                 }
             }
             _ => {}
