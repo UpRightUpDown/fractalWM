@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use fractalwm::camera::{Camera, left_of};
 use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, Tab, WindowId};
-use fractalwm::saved::{Board, Known};
+use fractalwm::saved::{self, Board, Known};
 use fractalwm::scene::{
     Drop, Fit, GAP, Scene, drop_window, fit, float_home, float_place, keep_views,
 };
@@ -267,6 +267,37 @@ impl Desk {
         self.windows.remove(&w)
     }
 
+    /// Give up a window that shows on another virtual desktop now. When it `comes_back`, its place
+    /// waits for it.
+    pub fn take_out(&mut self, w: WindowId, comes_back: bool) -> Option<Window> {
+        let window = self.forget(w)?;
+        if !comes_back {
+            self.undock(w);
+        } else if self.layout.node_of(w).is_some() {
+            let (before, at) = (self.layout.clone(), self.camera.at());
+            let id = saved::waiting_id();
+            self.waiting.insert(id, now_known(w, &window));
+            let place = Tab {
+                window: id,
+                hidden: true,
+            };
+            self.layout.replace(w, place);
+            self.camera.follow(&before, &self.layout);
+            if self.camera.at() != at {
+                self.resume = Some(at);
+            }
+        }
+        Some(window)
+    }
+
+    /// Show what was in view when the layout was left, unless the user went elsewhere since.
+    fn go_on(&mut self) {
+        let shows = |at: &mut NodeId| self.layout.shows(*at);
+        if let Some(at) = self.resume.take_if(shows) {
+            self.camera.widen(at);
+        }
+    }
+
     fn used(&mut self, w: WindowId) {
         self.recent.retain(|&r| r != w);
         self.recent.insert(0, w);
@@ -405,6 +436,7 @@ impl Screen {
     /// Show the virtual desktop that the user came to.
     pub fn arrive(&mut self) {
         self.desk.refresh();
+        self.desk.go_on();
         let now = top_owner(win::foreground());
         match self.desk.windows.get(&now) {
             // The user came for this one.
@@ -1400,12 +1432,8 @@ impl Screen {
         self.desk.waiting.remove(&id);
     }
 
-    /// Show what was in view when the layout was saved, unless the user went elsewhere since.
     pub fn welcomed(&mut self) {
-        let shows = |at: &mut NodeId| self.desk.layout.shows(*at);
-        if let Some(at) = self.desk.resume.take_if(shows) {
-            self.desk.camera.widen(at);
-        }
+        self.desk.go_on();
         self.refocus = true;
         self.show(true);
     }

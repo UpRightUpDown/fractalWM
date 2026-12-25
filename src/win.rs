@@ -34,7 +34,6 @@ use windows_sys::core::GUID;
 
 use crate::events;
 
-/// The shell's own windows, which look like app windows to the other checks.
 /// The taskbar, and what opens from it for the icons that don't fit.
 const TASKBAR_CLASSES: [&str; 4] = [
     "Shell_TrayWnd",
@@ -42,6 +41,7 @@ const TASKBAR_CLASSES: [&str; 4] = [
     "NotifyIconOverflowWindow",
     "TopLevelWindowForXamlIslands",
 ];
+/// The shell's own windows, which look like app windows to the other checks.
 const SHELL_CLASSES: [&str; 7] = [
     "Progman",
     "WorkerW",

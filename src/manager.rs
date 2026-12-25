@@ -1,6 +1,6 @@
 //! Ties the monitors and the virtual desktops together, and keeps the layouts between runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -427,9 +427,11 @@ impl Manager {
             }
         }
         let Some(i) = self.under(w) else { return };
-        // It may have come here from another virtual desktop.
+        // It may have come here from another virtual desktop. One that shows on all of them has a
+        // place on each.
+        let is_everywhere = self.desktops.id_of(w).is_none();
         let mut desks = self.screens.iter_mut().flat_map(|s| s.desks.values_mut());
-        match desks.find_map(|desk| take_out(desk, w)) {
+        match desks.find_map(|desk| desk.take_out(w, is_everywhere)) {
             Some(window) => {
                 self.screens[i].adopt(w, window);
                 self.screens.iter().for_each(Screen::save_places);
@@ -451,7 +453,7 @@ impl Manager {
             return;
         }
         let mut desks = self.screens.iter_mut().flat_map(|s| s.desks.values_mut());
-        if let Some(window) = desks.find_map(|desk| take_out(desk, w)) {
+        if let Some(window) = desks.find_map(|desk| desk.take_out(w, false)) {
             window.put_back(w);
             self.screens.iter().for_each(Screen::save_places);
             self.shared.save_soon();
@@ -643,24 +645,27 @@ impl Manager {
         let from = std::mem::replace(&mut self.desktop, to.clone());
         for i in 0..self.screens.len() {
             let known = self.screens[i].desks.remove(&to);
-            let mut next = known.unwrap_or_else(|| self.load(i, &to));
+            let next = known.unwrap_or_else(|| self.load(i, &to));
             let s = &mut self.screens[i];
+            let mut old = s.leave(next);
             if from.is_empty() && !to.is_empty() {
-                // The same desktop as before, now that a window can say which one it is.
-                let windows = std::mem::take(&mut s.desk.windows);
-                next.windows.extend(windows);
-                if !s.desk.is_empty() {
-                    std::mem::swap(&mut next.layout, &mut s.desk.layout);
-                    std::mem::swap(&mut next.camera, &mut s.desk.camera);
-                    next.waiting.clear();
+                // This can be the same desktop as before, now that a window can say which one it is.
+                // So its windows are here, and its layout too, if there is no other.
+                if s.desk.is_empty() {
+                    std::mem::swap(&mut s.desk.layout, &mut old.layout);
+                    std::mem::swap(&mut s.desk.camera, &mut old.camera);
+                    std::mem::swap(&mut s.desk.waiting, &mut old.waiting);
                 }
-                s.leave(next);
-            } else {
-                let old = s.leave(next);
-                s.desks.insert(from.clone(), old);
+                for w in old.windows.keys().copied().collect::<Vec<_>>() {
+                    let window = old.take_out(w, self.desktops.id_of(w).is_none());
+                    s.desk.windows.extend(window.map(|window| (w, window)));
+                }
             }
+            s.desks.insert(from.clone(), old);
         }
         self.add_all();
+        // The ones that show on every desktop.
+        self.reunite(false);
         self.screens.iter_mut().for_each(Screen::arrive);
         self.expect();
     }
@@ -693,10 +698,19 @@ impl Manager {
         {
             self.go_to_desktop(id);
         }
+        for i in self.reunite(true) {
+            self.screens[i].welcomed();
+        }
+    }
+
+    /// Put windows in the places that wait for them. Without `alike`, only the very same windows.
+    /// Returns which monitors changed.
+    fn reunite(&mut self, alike: bool) -> BTreeSet<usize> {
+        let mut changed = BTreeSet::new();
         let waiting = self.screens.iter().flat_map(|s| s.desk.waiting.iter());
         let waiting: HashMap<_, _> = waiting.map(|(&id, k)| (id, k.clone())).collect();
         if waiting.is_empty() {
-            return;
+            return changed;
         }
         let (mut open, mut fresh) = (Vec::new(), Vec::new());
         for s in &self.screens {
@@ -706,7 +720,7 @@ impl Manager {
                     continue;
                 }
                 let known = now_known(w, window);
-                if window.fresh.is_some_and(|at| at.elapsed() < FRESH) {
+                if alike && window.fresh.is_some_and(|at| at.elapsed() < FRESH) {
                     fresh.push(known.clone());
                 }
                 open.push(known);
@@ -719,7 +733,6 @@ impl Manager {
                 found.push((id, w));
             }
         }
-        let mut changed = Vec::new();
         for (id, w) in found {
             let has = |s: &Screen| s.desk.waiting.contains_key(&id);
             let (Some(i), Some(j)) = (self.holding(w), self.screens.iter().position(has)) else {
@@ -736,11 +749,7 @@ impl Manager {
             self.last = j;
             changed.extend([i, j]);
         }
-        for (i, s) in self.screens.iter_mut().enumerate() {
-            if changed.contains(&i) {
-                s.welcomed();
-            }
-        }
+        changed
     }
 
     fn save_layouts(&mut self) {
@@ -769,11 +778,4 @@ impl Manager {
             }
         }
     }
-}
-
-/// Take a window out of a virtual desktop that is not in view.
-fn take_out(desk: &mut Desk, w: WindowId) -> Option<crate::screen::Window> {
-    let window = desk.forget(w)?;
-    desk.undock(w);
-    Some(window)
 }

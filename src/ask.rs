@@ -2,7 +2,7 @@
 
 use std::ptr::null;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use fractalwm::saved::MAX_NAME;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -19,17 +19,18 @@ pub const MESSAGE: u32 = WM_APP + 3;
 const NAME: i32 = 10;
 static ANSWER: Mutex<Option<String>> = Mutex::new(None);
 static IS_OPEN: AtomicBool = AtomicBool::new(false);
+static OWNER: AtomicIsize = AtomicIsize::new(0);
 
 /// Ask for a name, without holding up the windows. False when the question is open already.
 pub fn name(owner: HWND, first: String) -> bool {
     if IS_OPEN.swap(true, Ordering::Relaxed) {
         return false;
     }
-    let owner = owner as isize;
+    OWNER.store(owner as isize, Ordering::Relaxed);
     std::thread::spawn(move || {
         let template = template();
         let first = wide(&first);
-        let done = unsafe {
+        unsafe {
             DialogBoxIndirectParamW(
                 GetModuleHandleW(null()),
                 template.as_ptr().cast(),
@@ -39,9 +40,6 @@ pub fn name(owner: HWND, first: String) -> bool {
             )
         };
         IS_OPEN.store(false, Ordering::Relaxed);
-        if done == IDOK as isize {
-            unsafe { PostMessageW(owner as HWND, MESSAGE, 0, 0) };
-        }
     });
     true
 }
@@ -120,6 +118,9 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
                         if let Ok(mut answer) = ANSWER.lock() {
                             *answer = Some(text(field));
                         }
+                        // Before the question closes, so that it comes before what the user does next.
+                        let owner = OWNER.load(Ordering::Relaxed) as HWND;
+                        PostMessageW(owner, MESSAGE, 0, 0);
                         EndDialog(w, IDOK as isize);
                     }
                     IDCANCEL => {

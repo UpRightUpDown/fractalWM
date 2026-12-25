@@ -280,13 +280,18 @@ impl Reader<'_, '_> {
                 title: plain(parts.next()?),
             },
         };
-        let window = NEXT_WAITING.fetch_sub(1, Ordering::Relaxed);
+        let window = waiting_id();
         self.windows.insert(window, known);
         Some(Tab {
             window,
             hidden: true,
         })
     }
+}
+
+/// What stands in a layout for a window that is not there.
+pub fn waiting_id() -> WindowId {
+    NEXT_WAITING.fetch_sub(1, Ordering::Relaxed)
 }
 
 /// A name as the menu can show it. None when nothing is left of it.

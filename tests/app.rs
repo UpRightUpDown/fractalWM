@@ -957,8 +957,28 @@ fn every_virtual_desktop_has_its_own_layout() {
     // One that has no windows of its own.
     go(&app, 3, &[]);
     wait_until("an empty desktop to be bare", || !is_shown());
+    everywhere.drag_to_the_left_edge();
+    wait_until("the shared one to dock", || is_docked(everywhere));
     go(&app, 1, &[a, b]);
-    wait_until("the first layout", || is_docked(a) && is_shown());
+    wait_until("it to float there", || !is_docked(everywhere));
+    sleep(Duration::from_millis(400));
+    assert!(is_docked(a) && is_shown(), "the first layout is as it was");
+    // A window that is on all desktops has a place on each, and keeps it.
+    everywhere.drag_to_the_left_edge();
+    let both = || is_docked(everywhere) && a.edges()[0] - left > 60;
+    wait_until("the shared one to dock here too", both);
+    go(&app, 3, &[]);
+    wait_until("its place on the empty desktop", || is_docked(everywhere));
+    go(&app, 2, &[c]);
+    wait_until("the second layout without it", || {
+        is_docked(c) && !is_docked(everywhere)
+    });
+    go(&app, 1, &[a, b]);
+    wait_until("both on the first", both);
+    app.pick(FLOAT_ALL);
+    wait_until("both to float", || !is_shown());
+    a.drag_to_the_left_edge();
+    wait_until("the first on its own again", || is_docked(a) && is_shown());
     // Sent to the other desktop, a window leaves its place there.
     put(a, 2);
     cloak(a, true);

@@ -58,7 +58,9 @@ A window is real when its space is at least 400 by 240, before display scaling, 
 
 Each monitor has a backdrop, a camera and a layout of its own for every virtual desktop. A window that is dragged to another monitor is handed over as soon as the pointer gets there, together with its place from before the drag. Pressing Esc brings it back.
 
-Windows does not say which virtual desktop is in view, only which one a window is on. So fractalWM asks a window that is in view. On a desktop without windows nobody can tell, and fractalWM shows nothing there until one opens.
+Windows does not say which virtual desktop is in view, only which one a window is on. So fractalWM asks a window that is in view. On a desktop without windows nobody can tell, and fractalWM shows nothing there until one opens. All such desktops share one layout, for windows that show on every desktop.
+
+A window that shows on every desktop has a place in the layout of each. The places on the desktops that are not in view wait for it, as those in a saved layout do.
 
 ## Where a drop lands
 

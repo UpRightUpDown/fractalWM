@@ -11,16 +11,16 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events::Command;
-use crate::startup;
 use crate::win::wide;
+use crate::{keys, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
 const MENU: [Option<(&str, Command)>; 10] = [
-    Some(("Show everything\tCtrl+Alt+Space", Command::Everything)),
-    Some(("This window on its own\tCtrl+Alt+Enter", Command::Focused)),
-    Some(("Back\tCtrl+Alt+[", Command::Back)),
-    Some(("Forward\tCtrl+Alt+]", Command::Forward)),
+    Some(("Show everything", Command::Everything)),
+    Some(("This window on its own", Command::Focused)),
+    Some(("Back", Command::Back)),
+    Some(("Forward", Command::Forward)),
     None,
     Some(("Float all windows", Command::FloatAll)),
     Some(("Keyboard shortcuts", Command::Shortcuts)),
@@ -119,7 +119,11 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
                 _ => MF_UNCHECKED,
             };
             match item {
-                Some((text, _)) => AppendMenuW(menu, MF_STRING | tick, i + 1, wide(text).as_ptr()),
+                Some((text, command)) => {
+                    let key = keys::key_of(*command).map(|key| format!("\t{key}"));
+                    let text = wide(&(text.to_string() + &key.unwrap_or_default()));
+                    AppendMenuW(menu, MF_STRING | tick, i + 1, text.as_ptr())
+                }
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, null()),
             };
         }

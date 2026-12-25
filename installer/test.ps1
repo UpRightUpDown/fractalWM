@@ -26,10 +26,8 @@ function Start-Installed {
     # Its hidden window has to exist before anything can ask it to quit.
     Start-Sleep -Seconds 2
 }
-function Assert-Quit {
+function Assert-Stopped {
     Assert 'it does not run' (-not (Get-Process fractalwm -ErrorAction Ignore))
-    # It removes this file itself. After a kill of both copies the file is still there.
-    Assert 'it was asked to quit' (-not (Test-Path "$saved\windows.txt"))
 }
 
 Install
@@ -45,7 +43,9 @@ New-Item $saved -ItemType Directory -Force | Out-Null
 Start-Installed
 
 Install
-Assert-Quit
+Assert-Stopped
+# It removes this file itself. After a kill of both copies the file is still there.
+Assert 'it was asked to quit' (-not (Test-Path "$saved\windows.txt"))
 Assert 'the saved layout is kept' ([IO.File]::ReadAllText("$saved\layouts.txt").Contains('kept title'))
 Start-Installed
 
@@ -56,7 +56,7 @@ $done = Start-Process "$(Split-Path $exe)\unins000.exe" '/VERYSILENT', '/SUPPRES
 Assert 'the uninstaller succeeds' ($done.ExitCode -eq 0)
 # The uninstaller hands over to a copy of itself, so its own end comes a little early.
 for ($i = 0; $i -lt 100 -and (Test-Path (Split-Path $exe)); $i++) { Start-Sleep -Milliseconds 100 }
-Assert-Quit
+Assert-Stopped
 Assert 'the program is gone' (-not (Test-Path (Split-Path $exe)))
 Assert 'its saved files are gone' (-not (Test-Path $saved))
 Assert 'it does not start at sign-in' (-not (Get-ItemProperty $run).PSObject.Properties['fractalWM'])

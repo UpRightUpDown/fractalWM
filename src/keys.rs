@@ -79,10 +79,38 @@ const KEYS: [(u32, u16, Command, &str); 12] = [
 const VIEWS: usize = 100;
 const DIGITS: usize = 9;
 
+/// The shortcuts that work, one bit for each. The ones for views come and go.
+static WORKING: AtomicU32 = AtomicU32::new(0);
+static VIEW_KEYS: AtomicU32 = AtomicU32::new(0);
+
+fn has(working: &AtomicU32, i: usize) -> bool {
+    working.load(Ordering::Relaxed) & (1 << i) != 0
+}
+
+/// What the shortcuts that work do, a line for each.
 pub fn list() -> String {
-    let mut all: Vec<_> = KEYS.iter().map(|(.., text)| *text).collect();
-    all.push("Ctrl+Alt+1 to 9: go to a saved view");
+    let mut all: Vec<_> = working().map(|(_, text)| text.to_string()).collect();
+    let digits = (0..DIGITS).filter(|&i| !types_something(digit(i)));
+    let digits: Vec<_> = digits.map(|i| (i + 1).to_string()).collect();
+    let digits = match digits.len() {
+        DIGITS => "1 to 9".to_string(),
+        _ => digits.join(", "),
+    };
+    if !digits.is_empty() {
+        all.push(format!("Ctrl+Alt+{digits}: go to a saved view"));
+    }
     all.join("\n")
+}
+
+fn working() -> impl Iterator<Item = (Command, &'static str)> {
+    let all = KEYS.iter().enumerate().filter(|(i, _)| has(&WORKING, *i));
+    all.map(|(_, (_, _, command, text))| (*command, *text))
+}
+
+/// The shortcut to show beside a command in the menu, if it works.
+pub fn key_of(command: Command) -> Option<&'static str> {
+    let (_, text) = working().find(|(c, _)| *c == command)?;
+    text.split(": ").next()
 }
 
 /// What a shortcut does.
@@ -102,6 +130,8 @@ pub fn register(owner: HWND) -> Option<String> {
             typing.push(name);
         } else if !add(owner, id, *modifiers, *key) {
             taken.push(name);
+        } else {
+            WORKING.fetch_or(1 << id, Ordering::Relaxed);
         }
     }
     let mut out = Vec::new();
@@ -114,9 +144,6 @@ pub fn register(owner: HWND) -> Option<String> {
     }
     (!out.is_empty()).then(|| out.join(" "))
 }
-
-/// The shortcuts for views that work now, one bit for each.
-static VIEW_KEYS: AtomicU32 = AtomicU32::new(0);
 
 /// Take the shortcuts for the first `count` views, and leave the others to other apps.
 pub fn register_views(owner: HWND, count: usize) {
@@ -132,7 +159,7 @@ pub fn register_views(owner: HWND, count: usize) {
 
 /// The shortcut to show beside a view in the menu.
 pub fn view_key(view: usize) -> Option<String> {
-    let is_working = view < DIGITS && VIEW_KEYS.load(Ordering::Relaxed) & (1 << view) != 0;
+    let is_working = view < DIGITS && has(&VIEW_KEYS, view);
     is_working.then(|| format!("Ctrl+Alt+{}", view + 1))
 }
 
