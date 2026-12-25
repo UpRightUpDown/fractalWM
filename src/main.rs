@@ -141,13 +141,27 @@ fn run(manager: &mut Manager) {
 fn say(text: &str) {
     let text = wide(text);
     let show = move || unsafe {
-        MessageBoxW(
-            null_mut(),
-            text.as_ptr(),
-            wide("fractalWM").as_ptr(),
-            // Windows may refuse to give it the focus, and it would open below the backdrop then.
-            MB_SETFOREGROUND | MB_TOPMOST,
+        // Windows may refuse to give it the focus or to raise it, and it would open below the
+        // backdrop then. A window stays above its owner, so it gets one that is always on top.
+        let (name, none) = (wide("STATIC"), null_mut());
+        let (name, ex) = (name.as_ptr(), WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        let above = CreateWindowExW(
+            ex,
+            name,
+            name,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            none,
+            none,
+            none,
+            null(),
         );
+        let title = wide("fractalWM");
+        MessageBoxW(above, text.as_ptr(), title.as_ptr(), MB_SETFOREGROUND);
+        DestroyWindow(above);
     };
     if OWNER.load(Ordering::Relaxed) == 0 {
         show();
