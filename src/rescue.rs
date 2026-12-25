@@ -18,7 +18,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::win::{self, hwnd};
+use crate::win::{self, Snapping, hwnd};
 
 /// Where a window goes when fractalWM lets go of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,10 +108,11 @@ fn file() -> PathBuf {
     folder().join(PLACES)
 }
 
-/// The first line has the process that wrote the file, and whether Windows' own snapping was on.
+/// The first line has the process that wrote the file, and how Windows' own snapping was.
 /// Then one line for each window.
-pub fn save(places: &Places, snapping: bool) -> io::Result<()> {
-    let mut text = format!("{} {}\n", std::process::id(), snapping as u8);
+pub fn save(places: &Places, snapping: Snapping) -> io::Result<()> {
+    let (on, at_edges) = (snapping.on as u8, snapping.at_edges as u8);
+    let mut text = format!("{} {on} {at_edges}\n", std::process::id());
     for (w, p) in places {
         let [l, t, r, b] = p.normal;
         text += &format!("{w} {} {} {l} {t} {r} {b}\n", p.process, p.maximised as u8);
@@ -170,10 +171,16 @@ pub fn patiently<T>(tries: u32, act: impl Fn() -> io::Result<T>) -> io::Result<T
     act()
 }
 
-fn load() -> Option<(u32, Places, bool)> {
+fn load() -> Option<(u32, Places, Snapping)> {
     let text = patiently(100, || fs::read_to_string(file())).ok()?;
     let mut lines = text.lines();
-    let (writer, snapping) = lines.next()?.split_once(' ')?;
+    let mut first = lines.next()?.split(' ');
+    let writer = first.next()?.parse().ok()?;
+    let mut is_on = || first.next() != Some("0");
+    let snapping = Snapping {
+        on: is_on(),
+        at_edges: is_on(),
+    };
     let places = lines
         .filter_map(|line| {
             let n: Vec<i64> = line.split(' ').map_while(|n| n.parse().ok()).collect();
@@ -189,7 +196,7 @@ fn load() -> Option<(u32, Places, bool)> {
             Some((w as WindowId, place))
         })
         .collect();
-    Some((writer.parse().ok()?, places, snapping != "0"))
+    Some((writer, places, snapping))
 }
 
 /// Put everything back that the file knows about. With a process, only if that one wrote it: when
@@ -204,7 +211,7 @@ pub fn restore(from: Option<u32>) {
     put_back(&places, snapping);
 }
 
-pub fn put_back(places: &Places, snapping: bool) {
+pub fn put_back(places: &Places, snapping: Snapping) {
     // Windows raises a window when it maximises it, so begin with the one at the bottom.
     let mut stack = win::stack();
     stack.retain(|w| places.contains_key(w));

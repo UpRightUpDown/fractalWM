@@ -130,7 +130,8 @@ pub struct Shared {
     pub save_at: Cell<Option<Instant>>,
     /// The window that is dragged, when it is not a picture.
     pub held: Cell<Option<WindowId>>,
-    pub snapping: bool,
+    /// How it was before fractalWM started.
+    pub snapping: win::Snapping,
     /// The places of the windows on each monitor, and what the file has now.
     places: RefCell<HashMap<String, Places>>,
     saved: RefCell<Option<Places>>,
@@ -138,7 +139,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(tray: Tray, snapping: bool) -> Self {
+    pub fn new(tray: Tray, snapping: win::Snapping) -> Self {
         Shared {
             tray,
             closed: Cell::new(None),
@@ -1549,8 +1550,13 @@ impl Screen {
         let was_docked = d.before.0.node_of(w).is_some();
         let came = d.came.take();
         d.rest = Some(rest);
-        // Esc puts the window back where the drag began.
-        let cancelled = (is.x - d.from.x).abs() < 2.0 && (is.y - d.from.y).abs() < 2.0;
+        // Esc puts the window back where the drag began. One that was maximised gets its size
+        // back, with the borders that Windows hides on a maximised window, but is not maximised.
+        let near = if d.was_maximised { 16.0 } else { 2.0 } * self.dpi;
+        let back = |by: f64| by.abs() < near;
+        let cancelled = back(is.x - d.from.x)
+            && back(is.y - d.from.y)
+            && (!d.was_maximised || back(is.w - d.from.w) && back(is.h - d.from.h));
         let before = d.before.clone();
         (self.desk.layout, self.desk.camera) = match spot {
             _ if cancelled => d.before,
@@ -1569,6 +1575,12 @@ impl Screen {
             .as_ref()
             .is_none_or(|c| c.before.0.node_of(w).is_none());
         let stays = spot.is_none() && !was_docked && was_floating && is_free;
+        if cancelled
+            && d.was_maximised
+            && let Some(window) = self.desk.windows.get(&w)
+        {
+            window.go_home(w);
+        }
         if came.is_some() && (cancelled || spot.is_none() && !stays) {
             return came;
         }

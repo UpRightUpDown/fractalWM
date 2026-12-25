@@ -53,7 +53,7 @@ On many keyboards, Ctrl and Alt together are the same as Alt Gr, which types cha
 
 fractalWM keeps the layout in `%LOCALAPPDATA%\fractalWM\layouts.txt`, with the title and the program of each window in it. The file stays on your PC.
 
-Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. fractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends.
+Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. fractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends. While the window you use is maximised, the Windows key and an arrow still work on it.
 
 ## What it does not do yet
 

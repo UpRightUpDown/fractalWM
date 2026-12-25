@@ -461,16 +461,36 @@ pub fn accent() -> u32 {
     colour & 0xff_ffff
 }
 
-/// Whether Windows does its own snapping: at the edges, with the bar at the top, and with keys.
-pub fn snapping() -> bool {
-    let mut on = 0i32;
-    unsafe { SystemParametersInfoW(SPI_GETWINARRANGING, 0, (&raw mut on).cast(), 0) };
-    on != 0
+/// What Windows does by itself with a window that the user drags.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snapping {
+    /// The keys, the bar at the top, and dragging a maximised window out by its title bar.
+    /// Without this Windows does none of it, whatever the other settings say.
+    pub on: bool,
+    /// A window dropped at an edge of the screen fills that side.
+    pub at_edges: bool,
+}
+
+pub fn snapping() -> Snapping {
+    let is_on = |what| {
+        let mut on = 0i32;
+        unsafe { SystemParametersInfoW(what, 0, (&raw mut on).cast(), 0) };
+        on != 0
+    };
+    Snapping {
+        on: is_on(SPI_GETWINARRANGING),
+        at_edges: is_on(SPI_GETDOCKMOVING),
+    }
 }
 
 /// Lasts until the user signs out, because it is not written to their settings.
-pub fn set_snapping(on: bool) {
-    unsafe { SystemParametersInfoW(SPI_SETWINARRANGING, on as u32, null_mut(), 0) };
+pub fn set_snapping(to: Snapping) {
+    for (what, on) in [
+        (SPI_SETDOCKMOVING, to.at_edges),
+        (SPI_SETWINARRANGING, to.on),
+    ] {
+        unsafe { SystemParametersInfoW(what, on as u32, null_mut(), 0) };
+    }
 }
 
 /// Windows' documented way to ask about virtual desktops.

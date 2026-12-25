@@ -366,11 +366,13 @@ impl Drop for App {
     }
 }
 
-/// Whether Windows does its own snapping.
-fn windows_docks() -> bool {
-    let mut on = 0i32;
-    unsafe { SystemParametersInfoW(SPI_GETWINARRANGING, 0, (&raw mut on).cast(), 0) };
-    on != 0
+/// Whether Windows does its own snapping, and whether it does that at the edges of the screen.
+fn windows_docks() -> [bool; 2] {
+    [SPI_GETWINARRANGING, SPI_GETDOCKMOVING].map(|what| {
+        let mut on = 0i32;
+        unsafe { SystemParametersInfoW(what, 0, (&raw mut on).cast(), 0) };
+        on != 0
+    })
 }
 
 fn is_near(a: Edges, b: Edges) -> bool {
@@ -406,7 +408,8 @@ fn docks_zooms_and_puts_everything_back() {
     // Starting moves nothing.
     let app = App::start();
     assert_eq!(all(), before);
-    assert!(!windows_docks(), "Windows would grab the windows we drag");
+    let off = [false, false];
+    assert_eq!(windows_docks(), off, "Windows would grab what we drag");
 
     // The first window takes the left half, and the backdrop is below it.
     a.drag_to_the_left_edge();
@@ -624,6 +627,17 @@ fn windows_come_back_in_the_state_they_were_in() {
         wait_until("it to dock", || a.edges()[0] - left < 30 && !is_maximised());
     };
     let app = App::start();
+    // Esc in such a drag. Windows gives it the size back, but does not maximise it.
+    let full = a.edges();
+    a.tell(EVENT_SYSTEM_MOVESIZESTART);
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    a.move_to_the_left_edge();
+    let [x, y, right, bottom] = [full[0] - 2, full[1], full[2] + 2, full[3] + 2];
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(a.h(), null_mut(), x, y, right - x, bottom - y, flags) };
+    a.tell(EVENT_SYSTEM_MOVESIZEEND);
+    wait_until("it to be maximised after Esc", is_maximised);
+    assert!(is_near(normal(a), small), "{:?}", normal(a));
     dock();
     app.pick(FLOAT_ALL);
     wait_until("it to be maximised after floating", is_maximised);

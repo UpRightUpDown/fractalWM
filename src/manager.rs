@@ -17,7 +17,7 @@ use crate::rescue;
 use crate::screen::{Came, Desk, Screen, Shared, is_forgotten, now_known, top_owner};
 use crate::startup;
 use crate::tray::{self, Tray, ViewItem};
-use crate::win;
+use crate::win::{self, Snapping};
 
 /// How long after it opened a window can still get its place in a saved layout. Later on, a title
 /// that happens to match must not pull away a window that is being used.
@@ -48,6 +48,8 @@ pub struct Manager {
     /// The icon by the clock is not there yet.
     check_tray: Option<Instant>,
     told_locked: bool,
+    /// What fractalWM last told Windows.
+    snapping: Option<Snapping>,
 }
 
 impl Manager {
@@ -74,6 +76,7 @@ impl Manager {
             check_windows: None,
             check_tray,
             told_locked: false,
+            snapping: None,
         };
         manager.desktop = manager.desktop_in_view().unwrap_or_default();
         for i in 0..manager.screens.len() {
@@ -81,8 +84,7 @@ impl Manager {
         }
         manager.add_all();
         manager.screens.iter().for_each(Screen::save_places);
-        // Windows' own snapping would grab a window that is dragged to the edge of the screen.
-        win::set_snapping(false);
+        manager.hold_snapping();
         manager.welcome();
         manager
     }
@@ -113,6 +115,19 @@ impl Manager {
         self.screens.clear();
     }
 
+    /// Windows' own snapping would grab a window that is dragged to the edge of the screen. Without
+    /// it, though, Windows doesn't let the user drag a maximised window at all.
+    fn hold_snapping(&mut self) {
+        let on = self.shared.snapping.on && win::is_maximised(top_owner(win::foreground()));
+        let now = Snapping {
+            on,
+            at_edges: false,
+        };
+        if self.snapping.replace(now) != Some(now) {
+            win::set_snapping(now);
+        }
+    }
+
     // Time
 
     /// Do what is due. Returns how long to sleep when nothing else happens. Zero means a frame of
@@ -123,6 +138,7 @@ impl Manager {
         if let Some(i) = self.cross() {
             self.screens[i].follow_drag();
         }
+        self.hold_snapping();
         let is_dragging = self.dragging().is_some();
         let mut next: Vec<Instant> = Vec::new();
         for s in &mut self.screens {
