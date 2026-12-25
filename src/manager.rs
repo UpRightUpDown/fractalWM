@@ -52,6 +52,8 @@ pub struct Manager {
     is_over: bool,
     /// What fractalWM last told Windows.
     snapping: Option<Snapping>,
+    /// When it last took over a change that the user made to that.
+    took_snapping: Option<Instant>,
 }
 
 impl Manager {
@@ -80,6 +82,7 @@ impl Manager {
             told_locked: false,
             is_over: false,
             snapping: None,
+            took_snapping: None,
         };
         manager.desktop = manager.desktop_in_view().unwrap_or_default();
         for i in 0..manager.screens.len() {
@@ -134,11 +137,30 @@ impl Manager {
 
     /// The user changed Windows' snapping. That is how it has to be again when fractalWM ends.
     fn setting_changed(&mut self, what: u32) {
+        if ![SPI_SETWINARRANGING, SPI_SETDOCKMOVING].contains(&what) {
+            return;
+        }
         let (now, mut theirs) = (win::snapping(), self.shared.snapping.get());
-        match what {
-            SPI_SETWINARRANGING => theirs.on = now.on,
-            SPI_SETDOCKMOVING => theirs.at_edges = now.at_edges,
-            _ => return,
+        let held = self.snapping.unwrap_or(now);
+        if held != now {
+            // Both can change at once, with a message for each. After the first one fractalWM
+            // changes both back, so this takes over both.
+            if held.on != now.on {
+                theirs.on = now.on;
+            }
+            if held.at_edges != now.at_edges {
+                theirs.at_edges = now.at_edges;
+            }
+            self.took_snapping = Some(Instant::now());
+        } else if self
+            .took_snapping
+            .is_none_or(|at| at.elapsed() > Duration::from_secs(1))
+        {
+            // The user turned off what fractalWM had turned off already.
+            match what {
+                SPI_SETWINARRANGING => theirs.on = now.on,
+                _ => theirs.at_edges = now.at_edges,
+            }
         }
         self.shared.set_snapping(theirs);
         self.snapping = None;
@@ -557,6 +579,9 @@ impl Manager {
     }
 
     fn end_drag(&mut self, w: WindowId) {
+        if let Some(i) = self.dragging() {
+            self.screens[i].catch_up(w);
+        }
         let i = self.cross();
         self.shared.held.set(None);
         let Some(i) = i.filter(|&i| self.holding(w) == Some(i)) else {
@@ -683,13 +708,15 @@ impl Manager {
         let from = std::mem::replace(&mut self.desktop, to.clone());
         for i in 0..self.screens.len() {
             let known = self.screens[i].desks.remove(&to);
+            // With windows of its own, it is surely another desktop than the one the user leaves.
+            let is_other = known.as_ref().is_some_and(|desk| !desk.windows.is_empty());
             let next = known.unwrap_or_else(|| self.load(i, &to));
             let s = &mut self.screens[i];
             let mut old = s.leave(next);
             if from.is_empty() && !to.is_empty() {
                 // This can be the same desktop as before, now that a window can say which one it is.
                 // So its windows are here, and its layout too, if there is no other.
-                if s.desk.is_empty() {
+                if s.desk.is_empty() && !is_other {
                     std::mem::swap(&mut s.desk.layout, &mut old.layout);
                     std::mem::swap(&mut s.desk.camera, &mut old.camera);
                     std::mem::swap(&mut s.desk.waiting, &mut old.waiting);

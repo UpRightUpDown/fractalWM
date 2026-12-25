@@ -82,6 +82,7 @@ const DIGITS: usize = 9;
 
 /// The shortcuts that work, one bit for each. The ones for views come and go.
 static WORKING: AtomicU32 = AtomicU32::new(0);
+/// Includes the ones that no view needs yet.
 static VIEW_KEYS: AtomicU32 = AtomicU32::new(0);
 
 fn has(working: &AtomicU32, i: usize) -> bool {
@@ -91,7 +92,7 @@ fn has(working: &AtomicU32, i: usize) -> bool {
 /// What the shortcuts that work do, a line for each.
 pub fn list() -> String {
     let mut all: Vec<_> = working().map(|(_, text)| text.to_string()).collect();
-    let digits = (0..DIGITS).filter(|&i| !types_something(digit(i)));
+    let digits = (0..DIGITS).filter(|&i| has(&VIEW_KEYS, i));
     let digits: Vec<_> = digits.map(|i| (i + 1).to_string()).collect();
     let digits = match digits.len() {
         DIGITS => "1 to 9".to_string(),
@@ -135,6 +136,7 @@ pub fn register(owner: HWND) -> Option<String> {
             WORKING.fetch_or(1 << id, Ordering::Relaxed);
         }
     }
+    register_views(owner, 0);
     let mut out = Vec::new();
     if !taken.is_empty() {
         out.push(format!("Another app already uses {}.", taken.join(", ")));
@@ -151,7 +153,8 @@ pub fn register_views(owner: HWND, count: usize) {
     let mut working = 0;
     for i in 0..DIGITS {
         unsafe { UnregisterHotKey(owner, (VIEWS + i) as i32) };
-        if i < count && !types_something(digit(i)) && add(owner, VIEWS + i, CTRL_ALT, digit(i)) {
+        let is_ours = || i >= count || add(owner, VIEWS + i, CTRL_ALT, digit(i));
+        if !types_something(digit(i)) && is_ours() {
             working |= 1 << i;
         }
     }

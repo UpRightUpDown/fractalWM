@@ -496,18 +496,24 @@ fn docks_zooms_and_puts_everything_back() {
     });
 
     // The user can change this meanwhile, and that has to last.
+    let set_docks = |on: [bool; 2]| {
+        for (what, on) in [SPI_SETWINARRANGING, SPI_SETDOCKMOVING].into_iter().zip(on) {
+            unsafe { SystemParametersInfoW(what, on as u32, null_mut(), 0) };
+        }
+    };
     let set = |on: bool| unsafe {
-        SystemParametersInfoW(SPI_SETDOCKMOVING, on as u32, null_mut(), 0);
+        set_docks([on, on]);
         let owner = find("fractalWM.Owner").h();
-        SendMessageW(owner, WM_SETTINGCHANGE, SPI_SETDOCKMOVING as usize, 0);
+        for what in [SPI_SETWINARRANGING, SPI_SETDOCKMOVING] {
+            SendMessageW(owner, WM_SETTINGCHANGE, what as usize, 0);
+        }
         sleep(Duration::from_millis(300));
     };
-    set(!docks[1]);
-    let held = windows_docks();
+    set(false);
     app.quit();
-    let changed = windows_docks();
-    unsafe { SystemParametersInfoW(SPI_SETDOCKMOVING, docks[1] as u32, null_mut(), 0) };
-    assert_eq!((held, changed), (off, [docks[0], !docks[1]]));
+    let after = windows_docks();
+    set_docks(docks);
+    assert_eq!(after, off);
     wait_until("every window to be back after quitting", is_back);
     assert!(!app.file().exists());
     drop(app);
@@ -571,10 +577,15 @@ fn docks_zooms_and_puts_everything_back() {
     wait_until("both to dock", || {
         c.edges()[0] - left < 30 && a.edges()[2] > a.edges()[0] && !is_back()
     });
+    set(false);
+    set(true);
+    let held = windows_docks();
     app.kill();
     wait_until("every window to be back after a kill", is_back);
     wait_until("the file to be gone", || !app.file().exists());
-    assert_eq!(windows_docks(), docks);
+    let after = windows_docks();
+    set_docks(docks);
+    assert_eq!((held, after), (off, [true, true]));
 
     // A window that closes gives its space to the others, even in the middle of a drag.
     drop(app);
@@ -1092,6 +1103,17 @@ fn every_virtual_desktop_has_its_own_layout() {
     wait_until("both on the first", both);
     app.pick(FLOAT_ALL);
     wait_until("both to float", || !is_shown());
+    // The layout of the empty desktop doesn't come along to one where nothing is docked.
+    go(&app, 3, &[]);
+    wait_until("its place there once more", || is_docked(everywhere));
+    go(&app, 1, &[a, b]);
+    wait_until("nothing docked here", || !is_shown());
+    sleep(Duration::from_millis(400));
+    assert!(!is_docked(everywhere), "it was not docked here");
+    go(&app, 3, &[]);
+    wait_until("its place there as before", || is_docked(everywhere));
+    go(&app, 1, &[a, b]);
+    wait_until("nothing docked here again", || !is_shown());
     a.drag_to_the_left_edge();
     wait_until("the first on its own again", || is_docked(a) && is_shown());
     // Sent to the other desktop, a window leaves its place there.

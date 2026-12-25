@@ -440,10 +440,12 @@ pub fn smallest(w: WindowId) -> (f64, f64) {
     }
 }
 
-/// Whether the user holds a mouse button right now, also when left and right are swapped.
+/// Whether the user holds the button that drags right now. Windows tells about the real buttons
+/// here, also when the user swapped them.
 pub fn is_button_down() -> bool {
-    let is_down = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
-    is_down(VK_LBUTTON) || is_down(VK_RBUTTON)
+    let is_swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let button = if is_swapped { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(button as i32) < 0 }
 }
 
 pub fn foreground() -> WindowId {

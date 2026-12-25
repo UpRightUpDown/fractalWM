@@ -292,7 +292,7 @@ impl Desk {
             self.layout.replace(w, place);
             self.camera.follow(&before, &self.layout);
             if self.camera.at() != at {
-                self.resume = Some(at);
+                self.resume.get_or_insert(at);
             }
         }
         Some(window)
@@ -678,6 +678,9 @@ impl Screen {
 
     /// Some windows get their title, or their final one, only after they open.
     pub fn renamed(&mut self, w: WindowId) {
+        if let Some(window) = self.desk.windows.get_mut(&w) {
+            window.known = now_known(w, window);
+        }
         if let Some(leaf) = self.desk.layout.node_of(w) {
             if self.desk.layout.tabs(leaf).len() > 1 {
                 let soon = Instant::now() + Duration::from_millis(100);
@@ -1091,7 +1094,9 @@ impl Screen {
 
     pub fn show(&mut self, animate: bool) {
         self.let_go();
-        let is_moved = self.desk.windows.values().any(|w| w.how != How::Real);
+        // One can also come from a layout on another virtual desktop.
+        let is_away = |w: &Window| w.how != How::Real || w.ours && w.asked != w.home;
+        let is_moved = self.desk.windows.values().any(is_away);
         if !self.stage.is_visible() && self.is_bare() && !is_moved {
             self.save_places();
             return;
@@ -1548,6 +1553,14 @@ impl Screen {
         }
     }
 
+    /// The user let go so soon that nobody looked where the window went yet.
+    pub fn catch_up(&mut self, w: WindowId) {
+        let is_new = |d: &Drag| d.window == w && d.rest.is_none() && !d.resizing;
+        if self.drag.as_ref().is_some_and(is_new) && !win::is_button_down() {
+            self.follow(win::settled_bounds(w));
+        }
+    }
+
     fn follow(&mut self, is: Rect) {
         if let Some((w, _)) = self.held_picture() {
             self.set_now(w, is);
@@ -1613,7 +1626,7 @@ impl Screen {
 
     /// The user let go. Returns where the window came from when it goes back to another monitor.
     pub fn end_drag(&mut self, w: WindowId) -> Option<Came> {
-        let mut spot = self.spot();
+        let spot = self.spot();
         let is = match self.drag.as_ref().filter(|d| d.window == w) {
             Some(d) if d.grip.is_some() => self.dragged_to().unwrap_or(d.from),
             // Only Esc ends a drag while the button is down. The window can still be on its way
@@ -1621,14 +1634,8 @@ impl Screen {
             Some(d) if win::is_button_down() => d.from,
             _ => win::settled_bounds(w),
         };
-        match self.drag.as_ref().filter(|d| d.window == w) {
-            Some(d) if d.resizing => self.resize(is),
-            // So quick that this is the first we see of it.
-            Some(d) if d.rest.is_none() => {
-                self.follow(is);
-                spot = self.spot();
-            }
-            _ => {}
+        if self.drag.as_ref().is_some_and(|d| d.resizing) {
+            self.resize(is);
         }
         let mut d = self.drag.take_if(|d| d.window == w)?;
         self.set_now(w, is);
@@ -1693,7 +1700,8 @@ impl Screen {
             let size = self.desk.windows.get(&w).map(|w| (w.home.w, w.home.h));
             match size.filter(|_| d.grip.is_some()) {
                 Some((width, height)) => {
-                    self.moved(w, centred(is, width, height));
+                    // The window is larger than its picture.
+                    self.moved(w, self.on_screen(centred(is, width, height)));
                     self.set_now(w, is);
                 }
                 None => self.moved(w, is),
@@ -2102,10 +2110,13 @@ fn full(w: WindowId) -> Option<Place> {
     Some(Place::of(w)).filter(|place| place.maximised)
 }
 
-/// What is known about a window, with the title it has now.
+/// What is known about a window, with the title it has now. One that is closing may have none.
 pub fn now_known(w: WindowId, window: &Window) -> Known {
     let mut known = window.known.clone();
-    known.app.title = win::title(w);
+    let title = win::title(w);
+    if !title.is_empty() {
+        known.app.title = title;
+    }
     known.day = win::today();
     known
 }
