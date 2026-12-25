@@ -238,6 +238,7 @@ pub fn float_place(home: Rect, area: Rect, pane: Rect) -> (Rect, f64) {
 }
 
 /// The home of a floating window that the user moved to `placed` while the Desktop was in `pane`.
+/// It is always on the screen, also when most of the window hung over the edge of the pane.
 pub fn float_home(placed: Rect, area: Rect, pane: Rect) -> Rect {
     if pane == area {
         return placed;
@@ -245,5 +246,7 @@ pub fn float_home(placed: Rect, area: Rect, pane: Rect) -> Rect {
     let (cx, cy) = placed.center();
     let x = area.x + (cx - pane.x) / pane.w * area.w - placed.w / 2.0;
     let y = area.y + (cy - pane.y) / pane.h * area.h - placed.h / 2.0;
+    let x = x.min(area.right() - placed.w).max(area.x);
+    let y = y.min(area.bottom() - placed.h).max(area.y);
     Rect { x, y, ..placed }
 }

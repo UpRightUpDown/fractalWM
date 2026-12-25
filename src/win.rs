@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
 use fractalwm::layout::{Rect, WindowId};
 use fractalwm::saved::{App, Known};
@@ -533,11 +534,19 @@ pub fn set_snapping(to: Snapping) {
 }
 
 /// Windows' documented way to ask about virtual desktops.
-pub struct Desktops(Cell<*mut c_void>);
+pub struct Desktops {
+    manager: Cell<*mut c_void>,
+    /// When it was last made.
+    made: Cell<Instant>,
+}
 
 impl Desktops {
     pub fn new() -> Self {
-        Desktops(Cell::new(Self::make()))
+        unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+        Desktops {
+            manager: Cell::new(Self::make()),
+            made: Cell::new(Instant::now()),
+        }
     }
 
     fn make() -> *mut c_void {
@@ -545,7 +554,6 @@ impl Desktops {
         const INTERFACE: GUID = GUID::from_u128(0xa5cd92ff_29be_454c_8d04_d82879fb3f1b);
         let mut manager = null_mut();
         unsafe {
-            CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
             CoCreateInstance(
                 &CLASS,
                 null_mut(),
@@ -558,17 +566,31 @@ impl Desktops {
     }
 
     /// Ask Windows something. It passes the question on to Explorer, so it takes a new one of these
-    /// after that restarts, or when it was not there yet. Returns what Windows returns.
+    /// after that restarts, or when it was not there yet. That can take a while, so it is tried
+    /// once a second at most. Returns what Windows returns.
     fn ask(&self, question: impl Fn(*mut c_void) -> i32) -> i32 {
         const SERVER_UNAVAILABLE: i32 = 0x800706ba_u32 as i32;
         const DISCONNECTED: i32 = 0x80010108_u32 as i32;
-        let ask = || match self.0.get() {
+        let ask = || match self.manager.get() {
             none if none.is_null() => SERVER_UNAVAILABLE,
             manager => question(manager),
         };
         match ask() {
-            SERVER_UNAVAILABLE | DISCONNECTED => {
-                self.0.set(Self::make());
+            SERVER_UNAVAILABLE | DISCONNECTED
+                if self.made.get().elapsed() >= Duration::from_secs(1) =>
+            {
+                let old = self.manager.replace(Self::make());
+                self.made.set(Instant::now());
+                if !old.is_null() {
+                    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+                    // SAFETY: Release is the third method of every COM object, and nothing uses
+                    // this one after it was replaced.
+                    unsafe {
+                        let table = *(old as *const *const *const c_void);
+                        let release: Release = std::mem::transmute(*table.add(2));
+                        release(old);
+                    }
+                }
                 ask()
             }
             result => result,

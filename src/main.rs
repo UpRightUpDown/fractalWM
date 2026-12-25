@@ -11,6 +11,7 @@ mod startup;
 mod tray;
 mod win;
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -81,6 +82,14 @@ fn main() {
     }
     // Hear about signing out before the other apps close, while the layout is still whole.
     unsafe { SetProcessShutdownParameters(0x3ff, 0) };
+    // Without the file, being killed would leave them scattered too.
+    let saved = rescue::patiently(100, || rescue::save(&HashMap::new(), win::snapping()));
+    if let Err(e) = saved {
+        say(&format!(
+            "fractalWM can't save its files, so it did not start.\n\n{e}"
+        ));
+        return;
+    }
     let owner = make_owner();
     // Before the manager looks at the windows, so that nothing they do in between is missed.
     watch_windows();
@@ -107,6 +116,7 @@ fn run(manager: &mut Manager) {
             }
         }
         if events::has_ended() {
+            manager.save_at_the_end();
             unsafe { WaitMessage() };
             continue;
         }
@@ -211,7 +221,17 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
                 events::push(Event::Command(command));
             }
         }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => events::push(Event::ScreenChanged),
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if message == WM_SETTINGCHANGE {
+                events::push(Event::Setting(wp as u32));
+            }
+            events::push(Event::ScreenChanged);
+        }
+        // The user may be about to sign out.
+        WM_QUERYENDSESSION => {
+            events::push(Event::Save);
+            return 1;
+        }
         // The user is signing out. Windows closes the apps itself.
         WM_ENDSESSION if wp != 0 => {
             events::end();

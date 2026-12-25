@@ -1,5 +1,6 @@
 //! The keyboard shortcuts.
 
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use fractalwm::layout::Side;
@@ -172,8 +173,15 @@ fn add(owner: HWND, id: usize, modifiers: u32, key: u16) -> bool {
 }
 
 /// Ctrl and Alt together are the same as Alt Gr, which types characters such as { on many
-/// keyboards. Those must keep working.
+/// keyboards. Those must keep working, whichever of the user's keyboards is in use.
 fn types_something(key: u16) -> bool {
+    let mut keyboards = [null_mut(); 32];
+    let count = unsafe { GetKeyboardLayoutList(32, keyboards.as_mut_ptr()) };
+    let mut keyboards = keyboards.iter().take(count.max(0) as usize);
+    keyboards.any(|&keyboard| types_something_on(key, keyboard))
+}
+
+fn types_something_on(key: u16, layout: HKL) -> bool {
     /// Leaves an accent that was typed before alone.
     const NO_CHANGE: u32 = 4;
     let mut held = [0u8; 256];
@@ -183,7 +191,6 @@ fn types_something(key: u16) -> bool {
     let mut typed = [0u16; 8];
     let is_text = |c: &u16| *c >= 0x20 && *c != 0x7f;
     unsafe {
-        let layout = GetKeyboardLayout(0);
         let scan = MapVirtualKeyExW(key as u32, MAPVK_VK_TO_VSC, layout);
         let (state, out) = (held.as_ptr(), typed.as_mut_ptr());
         let count = ToUnicodeEx(key as u32, scan, state, out, 8, NO_CHANGE, layout);

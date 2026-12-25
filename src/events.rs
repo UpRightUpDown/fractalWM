@@ -49,6 +49,10 @@ pub enum Event {
     /// The user gave a view its name.
     Named,
     ScreenChanged,
+    /// Someone changed one of the `SPI_` settings.
+    Setting(u32),
+    /// Save the layouts now.
+    Save,
     /// Explorer restarted, so the tray icon is gone.
     TaskbarCreated,
 }

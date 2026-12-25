@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
+use std::ptr::null;
 use std::time::Duration;
 use std::{env, fs, io};
 
@@ -15,7 +16,7 @@ use fractalwm::saved::{self, Board};
 use fractalwm::scene::float_place;
 use windows_sys::Win32::Foundation::{CloseHandle, POINT, RECT};
 use windows_sys::Win32::System::Threading::{
-    INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -225,6 +226,18 @@ fn load() -> Option<(u32, Places, Snapping)> {
 /// Put everything back that the file knows about. With a process, only if that one wrote it: when
 /// fractalWM is started again at once, the file already belongs to the next copy.
 pub fn restore(from: Option<u32>) {
+    // The copy that waited and the next fractalWM can get here together. Then one could delete what
+    // the other has just written.
+    let turn = unsafe { CreateMutexW(null(), 0, win::wide("fractalWM.Rescue").as_ptr()) };
+    unsafe { WaitForSingleObject(turn, 10_000) };
+    restore_now(from);
+    unsafe {
+        ReleaseMutex(turn);
+        CloseHandle(turn);
+    }
+}
+
+fn restore_now(from: Option<u32>) {
     let Some((writer, places, snapping)) = load() else {
         return;
     };

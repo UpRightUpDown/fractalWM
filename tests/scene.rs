@@ -119,6 +119,15 @@ fn a_floating_window_moved_in_a_small_desktop_keeps_that_spot_when_zoomed_back()
     let home = float_home(moved, AREA, pane);
     let (again, _) = float_place(home, AREA, pane);
     assert!(close(again, moved));
+    // Dropped so that most of it hangs over the edge.
+    for x in [250.0, 1150.0] {
+        let home = float_home(r(x, 600.0, 600.0, 400.0), AREA, pane);
+        assert!(home.x >= AREA.x && home.right() <= AREA.right(), "{home:?}");
+        assert!(
+            home.y >= AREA.y && home.bottom() <= AREA.bottom(),
+            "{home:?}"
+        );
+    }
 }
 
 #[test]

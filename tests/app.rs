@@ -250,6 +250,18 @@ impl App {
 
     /// Start it with something to pretend, as in `mod pretend` in `win.rs`.
     fn start_with(pretend: &str) -> App {
+        let app = App::launch(pretend);
+        let owner = || find("fractalWM.Owner");
+        wait_until("fractalWM to start", || {
+            app.assert_running();
+            owner().0 != 0 && !windows_docks()[1]
+        });
+        // It answers once it handles what windows do.
+        unsafe { SendMessageW(owner().h(), WM_NULL, 0, 0) };
+        app
+    }
+
+    fn launch(pretend: &str) -> App {
         let folder = std::env::temp_dir().join(format!("fractalwm-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         // The copy that watches for a kill inherits this too.
@@ -277,18 +289,11 @@ impl App {
                 &mut made,
             );
             assert!(ok != 0, "could not start fractalWM");
-            let app = App {
+            App {
                 process: made.hProcess,
                 thread: made.hThread,
                 folder,
-            };
-            wait_until("fractalWM to start", || {
-                app.assert_running();
-                app.file().exists()
-            });
-            // It answers once it handles what windows do.
-            SendMessageW(find("fractalWM.Owner").h(), WM_NULL, 0, 0);
-            app
+            }
         }
     }
 
@@ -419,6 +424,24 @@ fn docks_zooms_and_puts_everything_back() {
 
     let docks = windows_docks();
 
+    // Without a place for its files a kill would leave windows scattered, so it does not start.
+    let app = App::launch("");
+    let folder = app.folder.clone();
+    app.kill();
+    drop(app);
+    std::fs::create_dir_all(folder.join("fractalWM").join("windows.txt")).unwrap();
+    let app = App::launch("");
+    let message = || Win(unsafe { FindWindowW(null(), wide("fractalWM").as_ptr()) } as isize);
+    wait_until("it to say why it doesn't start", || message().0 != 0);
+    assert_eq!((find("fractalWM.Owner").0, windows_docks()), (0, docks));
+    unsafe { PostMessageW(message().h(), WM_CLOSE, 0, 0) };
+    assert_eq!(
+        unsafe { WaitForSingleObject(app.process, 8000) },
+        WAIT_OBJECT_0
+    );
+    std::fs::remove_dir(app.file()).unwrap();
+    drop(app);
+
     // Starting moves nothing.
     let app = App::start();
     assert_eq!(all(), before);
@@ -472,10 +495,21 @@ fn docks_zooms_and_puts_everything_back() {
         is_near(a.edges(), [left, top, right, bottom]) && unsafe { IsZoomed(a.h()) == 0 }
     });
 
+    // The user can change this meanwhile, and that has to last.
+    let set = |on: bool| unsafe {
+        SystemParametersInfoW(SPI_SETDOCKMOVING, on as u32, null_mut(), 0);
+        let owner = find("fractalWM.Owner").h();
+        SendMessageW(owner, WM_SETTINGCHANGE, SPI_SETDOCKMOVING as usize, 0);
+        sleep(Duration::from_millis(300));
+    };
+    set(!docks[1]);
+    let held = windows_docks();
     app.quit();
+    let changed = windows_docks();
+    unsafe { SystemParametersInfoW(SPI_SETDOCKMOVING, docks[1] as u32, null_mut(), 0) };
+    assert_eq!((held, changed), (off, [docks[0], !docks[1]]));
     wait_until("every window to be back after quitting", is_back);
     assert!(!app.file().exists());
-    assert_eq!(windows_docks(), docks);
     drop(app);
 
     // A docked window is off the screen while the Desktop is on its own. An app that hides it and
@@ -562,7 +596,7 @@ fn docks_zooms_and_puts_everything_back() {
 
 #[test]
 fn layouts_come_back() {
-    let (_one, desktop, [left, ..]) = desktop();
+    let (_one, desktop, [left, _, right, _]) = desktop();
     let windows = open_windows(desktop, vec![[200, 150, 1000, 700], [300, 200, 1050, 720]]);
     let [a, b] = windows[..] else {
         panic!("two windows")
@@ -573,7 +607,14 @@ fn layouts_come_back() {
 
     let app = App::start();
     a.drag_to_the_left_edge();
-    b.drag_to_the_left_edge();
+    // fractalWM can be so late that the drag is over when it first looks where the window is.
+    wait_until("the first to dock", || is_first(a));
+    sleep(Duration::from_millis(500));
+    b.tell(EVENT_SYSTEM_MOVESIZESTART);
+    app.hold_up(|| {
+        b.move_to_the_left_edge();
+        b.tell(EVENT_SYSTEM_MOVESIZEEND);
+    });
     wait_until("both to dock", || is_first(b) && is_second(a));
     app.quit();
     wait_until("both to be back", || {
@@ -589,6 +630,15 @@ fn layouts_come_back() {
     unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
     let app = app.start_again();
     wait_until("the one that is left", || is_first(a));
+    // Its app was closed while the Desktop was on its own, and opens it where it was then.
+    let screen =
+        [SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN].map(|what| unsafe { GetSystemMetrics(what) });
+    let x = screen[0] + screen[1] + 4 * (right - left);
+    let lost = open(desktop, vec![("Lost".into(), [x, 220, x + 650, 700])])[0];
+    wait_until("it to be brought back", || {
+        let [l, _, r, _] = lost.edges();
+        l > left && r < right
+    });
     let place = [350, 220, 1000, 700];
     let other = open(desktop, vec![("Another".into(), place)])[0];
     let floats = other.edges();
@@ -681,7 +731,18 @@ fn windows_come_back_in_the_state_they_were_in() {
     app.quit();
     wait_until("it to be maximised after quitting", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
+    let app = app.start_again();
+    wait_until("it to dock again", || !is_maximised());
+    sleep(Duration::from_millis(500));
+    unsafe { ShowWindowAsync(a.h(), SW_MINIMIZE) };
+    sleep(Duration::from_millis(600));
+    app.quit();
+    assert!(unsafe { IsIconic(a.h()) } != 0);
     unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("it to be maximised after it was minimised", is_maximised);
+    assert!(is_near(normal(a), small), "{:?}", normal(a));
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("it to get small", || is_near(a.edges(), small_edges));
 
     // Some apps minimise a window and then hide it, and keep an icon by the clock.
     let app = app.start_again();
@@ -841,7 +902,18 @@ fn a_view_with_a_name_is_there_after_a_restart() {
     app.press(FIRST_VIEW);
     sleep(Duration::from_millis(500));
     assert!(is_half(), "a view that was removed does nothing");
-    app.quit();
+    // Signing out right after a change. The changes until now are saved first.
+    sleep(Duration::from_millis(1500));
+    app.pick(NAME_VIEW);
+    wait_until("the question again", || ask().0 != 0);
+    unsafe { PostMessageW(ask().h(), WM_COMMAND, IDOK as usize, 0) };
+    wait_until("the question to go again", || ask().0 == 0);
+    sleep(Duration::from_millis(100));
+    let saved = || std::fs::read_to_string(app.layouts()).unwrap();
+    let count = |text: String| text.lines().filter(|l| l.starts_with("view")).count();
+    let before = count(saved());
+    unsafe { SendMessageW(find("fractalWM.Owner").h(), WM_ENDSESSION, 1, 0) };
+    wait_until("it to be saved at once", || count(saved()) == before + 1);
 }
 
 #[test]
@@ -887,8 +959,23 @@ fn every_monitor_has_its_own_layout() {
     app.quit();
     wait_until("each to be back on its own monitor", is_back);
 
-    // A saved layout can want a window that is on another monitor now.
+    // Both saved layouts can want the same windows. Each goes to the monitor that it is on.
     let saved = std::fs::read_to_string(app.layouts()).unwrap();
+    let mut lines = saved.lines();
+    let (first, board) = (lines.next().unwrap(), lines.collect::<Vec<_>>().join("\n"));
+    let on = |name: &str| board.replace("\tOne\t", &format!("\t{name}\t"));
+    let twice = format!("{first}\n{}\n{}\n", on("One"), on("Two"));
+    std::fs::write(app.layouts(), twice).unwrap();
+    let app = app.start_again();
+    wait_until("one to dock on each monitor", || {
+        let ([al, _, ar, _], [bl, _, br, _]) = (a.edges(), b.edges());
+        let is_half = |l: i32, r: i32| l < 30 && r > half / 2 && r < width - 60;
+        is_half(al - left, ar - left) && is_half(bl - middle, br - middle)
+    });
+    app.quit();
+    wait_until("each to be back after that", is_back);
+
+    // A saved layout can want a window that is on another monitor now.
     std::fs::write(app.layouts(), saved.replace("\tOne\t", "\tTwo\t")).unwrap();
     let app = app.start_again();
     let on_two = || {

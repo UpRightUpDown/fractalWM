@@ -1,6 +1,6 @@
 //! Ties the monitors and the virtual desktops together, and keeps the layouts between runs.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ask;
-use crate::events::{self, Command, Event};
+use crate::events::{Command, Event};
 use crate::keys;
 use crate::rescue;
 use crate::screen::{Came, Desk, Screen, Shared, is_forgotten, now_known, top_owner};
@@ -48,6 +48,8 @@ pub struct Manager {
     /// The icon by the clock is not there yet.
     check_tray: Option<Instant>,
     told_locked: bool,
+    /// The last save, for signing out, is done.
+    is_over: bool,
     /// What fractalWM last told Windows.
     snapping: Option<Snapping>,
 }
@@ -76,6 +78,7 @@ impl Manager {
             check_windows: None,
             check_tray,
             told_locked: false,
+            is_over: false,
             snapping: None,
         };
         manager.desktop = manager.desktop_in_view().unwrap_or_default();
@@ -104,7 +107,7 @@ impl Manager {
     pub fn quit(&mut self) {
         self.call_off_drags();
         self.save_layouts();
-        rescue::put_back(&self.shared.places(), self.shared.snapping);
+        rescue::put_back(&self.shared.places(), self.shared.snapping.get());
         // The last chance, so it is worth a wait. The windows are back already.
         for _ in 0..60 {
             if self.unsaved == 0 {
@@ -119,7 +122,7 @@ impl Manager {
     /// Windows' own snapping would grab a window that is dragged to the edge of the screen. Without
     /// it, though, Windows doesn't let the user drag a maximised window at all.
     fn hold_snapping(&mut self) {
-        let on = self.shared.snapping.on && win::is_maximised(top_owner(win::foreground()));
+        let on = self.shared.snapping.get().on && win::is_maximised(top_owner(win::foreground()));
         let now = Snapping {
             on,
             at_edges: false,
@@ -127,6 +130,19 @@ impl Manager {
         if self.snapping.replace(now) != Some(now) {
             win::set_snapping(now);
         }
+    }
+
+    /// The user changed Windows' snapping. That is how it has to be again when fractalWM ends.
+    fn setting_changed(&mut self, what: u32) {
+        let (now, mut theirs) = (win::snapping(), self.shared.snapping.get());
+        match what {
+            SPI_SETWINARRANGING => theirs.on = now.on,
+            SPI_SETDOCKMOVING => theirs.at_edges = now.at_edges,
+            _ => return,
+        }
+        self.shared.set_snapping(theirs);
+        self.snapping = None;
+        self.hold_snapping();
     }
 
     // Time
@@ -254,8 +270,11 @@ impl Manager {
             }
             Event::Window(kind, w) => self.window_event(kind, w),
             Event::ScreenChanged => self.monitors_changed(),
+            Event::Setting(what) => self.setting_changed(what),
+            Event::Save => self.save_layouts(),
             Event::TaskbarCreated => {
                 self.check_tray = Some(Instant::now());
+                self.check_desktops = Some(Instant::now());
                 let stages = self.screens.iter_mut().map(|s| &mut s.stage);
                 stages.for_each(|s| s.show_wallpaper());
             }
@@ -410,6 +429,7 @@ impl Manager {
     }
 
     fn add(&mut self, w: WindowId) {
+        self.fetch(w);
         if self.holding(w).is_some()
             || !win::is_app_window(w)
             || win::is_locked(w)
@@ -440,6 +460,22 @@ impl Manager {
             None => self.screens[i].add(w),
         }
         self.expect();
+    }
+
+    /// An app can remember where fractalWM kept its window while the Desktop was on its own, and
+    /// open there. Nobody would find it past the edge of the screen.
+    fn fetch(&mut self, w: WindowId) {
+        let is_ours = |s: &Screen| {
+            let desks = s.desks.values().chain([&s.desk]);
+            desks.into_iter().any(|desk| desk.windows.contains_key(&w))
+        };
+        let x = win::bounds(w).x;
+        let is_there = self.screens.iter().any(|s| (s.past() - x).abs() < 40.0);
+        if is_there && win::is_visible(w) && win::owner(w) == 0 && !self.screens.iter().any(is_ours)
+        {
+            self.screens[self.last.min(self.screens.len() - 1)].fetch(w);
+            self.check_windows = Some(Instant::now() + Duration::from_millis(400));
+        }
     }
 
     /// A window closed, or its app hid it, or it went to another virtual desktop.
@@ -511,7 +547,9 @@ impl Manager {
         if j != i {
             let from = self.screens[i].area;
             let (d, window) = self.screens[i].hand_over()?;
+            // The other one has it before this one lets go, so its place is always in the file.
             self.screens[j].take_over(d, window, from);
+            self.screens[i].show(true);
             self.screens[i].save_places();
             self.last = j;
         }
@@ -707,6 +745,7 @@ impl Manager {
     /// Returns which monitors changed.
     fn reunite(&mut self, alike: bool) -> BTreeSet<usize> {
         let mut changed = BTreeSet::new();
+        let mut placed = HashSet::new();
         let waiting = self.screens.iter().flat_map(|s| s.desk.waiting.iter());
         let waiting: HashMap<_, _> = waiting.map(|(&id, k)| (id, k.clone())).collect();
         if waiting.is_empty() {
@@ -733,11 +772,22 @@ impl Manager {
                 found.push((id, w));
             }
         }
+        // Two monitors can want the same window. The one that it is on gets it.
+        let is_elsewhere = |&(id, w): &(WindowId, WindowId)| {
+            let s = self.holding(w).map(|i| &self.screens[i]);
+            !s.is_some_and(|s| s.desk.waiting.contains_key(&id))
+        };
+        found.sort_by_cached_key(is_elsewhere);
         for (id, w) in found {
             let has = |s: &Screen| s.desk.waiting.contains_key(&id);
             let (Some(i), Some(j)) = (self.holding(w), self.screens.iter().position(has)) else {
                 continue;
             };
+            if !placed.insert(w) {
+                self.screens[j].desk.give_up(id);
+                changed.insert(j);
+                continue;
+            }
             if i != j
                 && let Some(mut window) = self.screens[i].forget(w)
             {
@@ -752,10 +802,14 @@ impl Manager {
         changed
     }
 
-    fn save_layouts(&mut self) {
-        if events::has_ended() {
-            return;
+    /// The user is signing out. Nothing that happened since counts, so this is the layout as it was.
+    pub fn save_at_the_end(&mut self) {
+        if !std::mem::replace(&mut self.is_over, true) {
+            self.save_layouts();
         }
+    }
+
+    fn save_layouts(&mut self) {
         let mut boards = self.others.clone();
         for s in &self.screens {
             boards.push(s.desk.board(&self.desktop, &s.name));

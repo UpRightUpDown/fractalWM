@@ -134,7 +134,7 @@ pub struct Shared {
     /// The window that is dragged, when it is not a picture.
     pub held: Cell<Option<WindowId>>,
     /// How it was before fractalWM started.
-    pub snapping: win::Snapping,
+    pub snapping: Cell<win::Snapping>,
     /// The places of the windows on each monitor, and what the file has now.
     places: RefCell<HashMap<String, Places>>,
     saved: RefCell<Option<Places>>,
@@ -148,7 +148,7 @@ impl Shared {
             closed: Cell::new(None),
             save_at: Cell::new(None),
             held: Cell::new(None),
-            snapping,
+            snapping: Cell::new(snapping),
             places: RefCell::default(),
             saved: RefCell::default(),
             told_unsaved: Cell::new(false),
@@ -171,11 +171,16 @@ impl Shared {
         // Nothing may move before this is saved, so it is worth a short wait. Not each time, when
         // it never works.
         let tries = if self.told_unsaved.get() { 1 } else { 10 };
-        if rescue::patiently(tries, || rescue::save(&all, self.snapping)).is_ok() {
+        if rescue::patiently(tries, || rescue::save(&all, self.snapping.get())).is_ok() {
             self.saved.replace(Some(all));
         } else {
             self.tell_unsaved();
         }
+    }
+
+    pub fn set_snapping(&self, to: win::Snapping) {
+        self.snapping.set(to);
+        let _ = rescue::patiently(10, || rescue::save(&self.places(), to));
     }
 
     pub fn tell_unsaved(&self) {
@@ -291,6 +296,12 @@ impl Desk {
             }
         }
         Some(window)
+    }
+
+    /// The window that a place waits for is somewhere else.
+    pub fn give_up(&mut self, id: WindowId) {
+        self.waiting.remove(&id);
+        self.undock(id);
     }
 
     /// Show what was in view when the layout was left, unless the user went elsewhere since.
@@ -940,10 +951,21 @@ impl Screen {
         out
     }
 
+    /// Past the edge of the screen, where docked windows are while the Desktop is on its own.
+    pub fn past(&self) -> f64 {
+        win::far_right() + 4.0 * self.area.w
+    }
+
+    /// Bring a window here that opened there.
+    pub fn fetch(&self, w: WindowId) {
+        let (is, all) = (win::bounds(w), self.area);
+        win::place(w, centred(all, is.w.min(all.w), is.h.min(all.h)), true);
+    }
+
     fn docked(&self, window: WindowId, w: &Window, node: NodeId, r: Rect) -> Target {
         if self.is_bare() {
             let past = Rect {
-                x: win::far_right() + 4.0 * self.area.w,
+                x: self.past(),
                 ..win::bounds(window)
             };
             return Target {
@@ -1521,7 +1543,12 @@ impl Screen {
     }
 
     pub fn follow_drag(&mut self) {
-        let Some(is) = self.dragged_to() else { return };
+        if let Some(is) = self.dragged_to() {
+            self.follow(is);
+        }
+    }
+
+    fn follow(&mut self, is: Rect) {
         if let Some((w, _)) = self.held_picture() {
             self.set_now(w, is);
             self.stage.move_picture(w, is);
@@ -1586,7 +1613,7 @@ impl Screen {
 
     /// The user let go. Returns where the window came from when it goes back to another monitor.
     pub fn end_drag(&mut self, w: WindowId) -> Option<Came> {
-        let spot = self.spot();
+        let mut spot = self.spot();
         let is = match self.drag.as_ref().filter(|d| d.window == w) {
             Some(d) if d.grip.is_some() => self.dragged_to().unwrap_or(d.from),
             // Only Esc ends a drag while the button is down. The window can still be on its way
@@ -1594,8 +1621,14 @@ impl Screen {
             Some(d) if win::is_button_down() => d.from,
             _ => win::settled_bounds(w),
         };
-        if self.drag.as_ref().is_some_and(|d| d.resizing) {
-            self.resize(is);
+        match self.drag.as_ref().filter(|d| d.window == w) {
+            Some(d) if d.resizing => self.resize(is),
+            // So quick that this is the first we see of it.
+            Some(d) if d.rest.is_none() => {
+                self.follow(is);
+                spot = self.spot();
+            }
+            _ => {}
         }
         let mut d = self.drag.take_if(|d| d.window == w)?;
         self.set_now(w, is);
@@ -1606,6 +1639,12 @@ impl Screen {
             } else {
                 if is != d.from {
                     self.moved(w, is);
+                } else if d.was_maximised
+                    && !win::is_maximised(w)
+                    && let Some(window) = self.desk.windows.get(&w)
+                {
+                    // Cancelled at once. It gets its size back, as below.
+                    window.go_home(w);
                 }
                 self.let_go();
                 self.save_places();
@@ -1687,7 +1726,6 @@ impl Screen {
             (self.desk.layout, self.desk.camera) = (layout, camera);
         }
         window.ours = true;
-        self.show(true);
         Some((d, window))
     }
 
@@ -2005,6 +2043,9 @@ impl Screen {
         let came = d.came.map(|came| (d.window, came));
         if came.is_none() {
             self.restore_layout(d.before);
+        } else {
+            // It leaves, and what was shown for a drop here goes with it.
+            (self.desk.layout, self.desk.camera) = d.before;
         }
         came
     }
