@@ -139,3 +139,15 @@ fn minimising_the_only_window_in_view_shows_the_space_around_it() {
     c.follow(&before, &l);
     assert_eq!(c.at(), around);
 }
+
+#[test]
+fn stepping_out_skips_levels_that_look_the_same() {
+    let mut l = nested();
+    let mut c = Camera::new(&l);
+    c.go(node(&l, B));
+    l.set_hidden(C, true);
+    c.step_out(&l);
+    assert_eq!(c.at(), l.parent(node(&l, A)).unwrap());
+    c.step_in(&l, node(&l, B));
+    assert_eq!(l.sole(c.at()), node(&l, B));
+}

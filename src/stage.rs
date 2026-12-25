@@ -1,7 +1,7 @@
 //! The backdrop. It covers the work area, sits below the windows that are in use and above the
 //! ones that are not, and shows live pictures of those on top of the user's own wallpaper.
 //!
-//! No window is ever hidden by a call, only covered. If FractalWM dies the backdrop goes with it
+//! No window is ever hidden by a call, only covered. If fractalWM dies the backdrop goes with it
 //! and every window is still there.
 
 use std::ffi::c_void;
@@ -56,7 +56,7 @@ impl Stage {
     pub fn new(area: Rect) -> Self {
         unsafe {
             let instance = GetModuleHandleW(null());
-            let (name, title) = (wide("FractalWM.Backdrop"), wide("FractalWM"));
+            let (name, title) = (wide("fractalWM.Backdrop"), wide("fractalWM"));
             let class = WNDCLASSW {
                 style: CS_DBLCLKS,
                 lpfnWndProc: Some(on_message),

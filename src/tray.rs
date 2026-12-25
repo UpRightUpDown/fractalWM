@@ -24,7 +24,7 @@ const MENU: [Option<(&str, Command)>; 9] = [
     Some(("Float all windows", Command::FloatAll)),
     Some(("Keyboard shortcuts", Command::Shortcuts)),
     None,
-    Some(("Quit FractalWM", Command::Quit)),
+    Some(("Quit fractalWM", Command::Quit)),
 ];
 
 pub struct Tray {
@@ -45,7 +45,7 @@ impl Tray {
     /// Also needed again when Explorer restarts, which empties the tray.
     pub fn add(&self) {
         let mut data = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP);
-        copy("FractalWM", &mut data.szTip);
+        copy("fractalWM", &mut data.szTip);
         unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
     }
 

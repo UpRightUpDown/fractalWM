@@ -1,8 +1,8 @@
-# FractalWM
+# fractalWM
 
 A window manager for Windows. You dock windows beside each other, dock more windows inside the space of one of those, as deep as you like, and zoom between the levels. When you zoom out, a window that no longer fits turns into a live picture of itself, so you can still see what it is doing. Click the picture to zoom back in.
 
-The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. FractalWM is written from scratch and shares no code with it.
+The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. fractalWM is written from scratch and shares no code with it.
 
 ## Run it
 
@@ -13,7 +13,7 @@ cargo build --release
 target\release\fractalwm.exe
 ```
 
-Nothing moves when it starts. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
+The first time, nothing moves when it starts. After that, the layout you had comes back. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
 
 ## Use it
 
@@ -32,16 +32,20 @@ Nothing moves when it starts. An icon appears by the clock. Right-click it for t
 | Show one window on its own, or go back | Ctrl+Alt+Enter, or maximise it |
 | Resize two neighbours | Drag the gap between them |
 
-Quit from the menu, and every window goes back to where it was. The same happens if FractalWM is killed, because a second copy of it waits for that.
+Quit from the menu, and every window goes back to where it was. The same happens if fractalWM is killed, because a second copy of it waits for that.
 
-Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. FractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends.
+The layout comes back when you start fractalWM again, also after a restart of the PC. A window that is still open, or opens again, gets its place back if fractalWM is sure which one it was: the same program, with the same title, and no other window like it. Any other window floats. A window has to open while fractalWM runs, or be open when it starts, and it gets its place in the first 30 seconds only, so a window you are already using is never pulled away. A place that nobody comes back to is forgotten after 30 days.
+
+fractalWM keeps the layout in `%LOCALAPPDATA%\fractalWM\layouts.txt`, with the title and the program of each window in it. The file stays on your PC.
+
+Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. fractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends.
 
 ## What it does not do yet
 
 - It works on the main monitor only. Windows on other monitors are left alone.
-- A layout is gone when you quit. Tab groups, saved views and layouts that survive a restart come next.
-- A layout belongs to the virtual desktop you made it on. FractalWM steps aside on the others.
-- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. FractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
+- Tab groups and saved views come next.
+- A layout belongs to the virtual desktop you made it on. fractalWM steps aside on the others.
+- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
 
 ## Work on it
 
@@ -53,4 +57,4 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`tests/app.rs` runs the real program with windows of its own on a separate desktop that you can't see, so it does not touch your windows. Quit FractalWM first, because only one copy can run.
+`tests/app.rs` runs the real program with windows of its own on a separate desktop that you can't see, so it does not touch your windows. Quit fractalWM first, because only one copy can run.

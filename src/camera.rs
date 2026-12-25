@@ -45,7 +45,7 @@ impl Camera {
 
     /// Go to `target`, or back to where you were if you are already there.
     pub fn toggle(&mut self, target: NodeId, layout: &Layout) {
-        if self.at == target {
+        if layout.sole(self.at) == layout.sole(target) {
             self.back(layout);
         } else {
             self.go(target);
@@ -71,16 +71,22 @@ impl Camera {
     }
 
     pub fn step_out(&mut self, layout: &Layout) {
-        if let Some(parent) = layout.parent(self.at) {
-            self.go(parent);
+        let around = layout.path(self.at).into_iter().rev();
+        if let Some(wider) = around
+            .skip(1)
+            .find(|&id| looks_different(layout, id, self.at))
+        {
+            self.go(wider);
         }
     }
 
     /// Go one level down, towards `leaf`.
     pub fn step_in(&mut self, layout: &Layout, leaf: NodeId) {
         let path = layout.path(leaf);
-        if let Some(i) = path.iter().position(|&id| id == self.at)
-            && let Some(&next) = path.get(i + 1)
+        let below = path.into_iter().skip_while(|&id| id != self.at);
+        if let Some(next) = below
+            .skip(1)
+            .find(|&id| looks_different(layout, id, self.at))
         {
             self.go(next);
         }
@@ -160,6 +166,11 @@ impl Camera {
         };
         self.at = left.or_else(around).unwrap_or(after.root());
     }
+}
+
+/// Levels in which everything else is minimised look the same, so nobody should step through them.
+fn looks_different(layout: &Layout, a: NodeId, b: NodeId) -> bool {
+    layout.sole(a) != layout.sole(b)
 }
 
 fn shows(layout: &Layout, id: NodeId) -> bool {

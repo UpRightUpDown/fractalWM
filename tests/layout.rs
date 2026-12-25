@@ -167,3 +167,29 @@ fn moving_a_gap_skips_minimised_windows() {
     l.move_gap(gaps[0].split, gaps[0].index, 0.1);
     assert_eq!(at(&l, A).2, before + 120);
 }
+
+#[test]
+fn windows_can_share_a_place_as_tabs() {
+    let mut l = Layout::new();
+    l.dock(A, l.desktop(), Side::Left);
+    let a = node(&l, A);
+    l.add_tab(B, a);
+    l.add_tab(C, a);
+    assert_eq!(l.tabs(a), vec![A, B, C]);
+    assert_eq!(l.window_of(a), Some(C), "a new tab shows");
+    assert_eq!(at(&l, A), (0, 0, 600, 800));
+    l.bring(B);
+    assert_eq!(l.window_of(a), Some(B));
+    // Minimising or closing the one in front shows its neighbour.
+    l.set_hidden(B, true);
+    assert_eq!((l.window_of(a), l.tabs(a)), (Some(C), vec![A, C]));
+    l.set_hidden(B, false);
+    assert_eq!(l.window_of(a), Some(B));
+    l.undock(B);
+    assert_eq!(l.window_of(a), Some(C));
+    l.undock(C);
+    assert_eq!(l.window_of(a), Some(A));
+    assert_eq!(l.node_of(A), Some(a), "the place itself never changed");
+    l.undock(A);
+    assert_eq!(l.root(), l.desktop());
+}

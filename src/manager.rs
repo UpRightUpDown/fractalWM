@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use fractalwm::camera::Camera;
-use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, WindowId};
+use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, Tab, WindowId};
+use fractalwm::saved::{self, Board, Known};
 use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::events::{Command, Event};
+use crate::events::{self, Command, Event};
 use crate::rescue::{self, Place, Places};
 use crate::stage::{Icon, Mark, Stage, set_pointer};
 use crate::tray::Tray;
@@ -25,6 +26,12 @@ const MOTION: Duration = Duration::from_millis(240);
 const DWELL: Duration = Duration::from_millis(90);
 /// Closing a window makes Windows activate another one. Within this time that is not the user.
 const AFTER_CLOSE: Duration = Duration::from_millis(400);
+
+/// How long after it opened a window can still get its place in a saved layout. Later on, a title
+/// that happens to match must not pull away a window that is being used.
+const FRESH: Duration = Duration::from_secs(30);
+/// How many days a saved layout keeps the place of a window that does not come back.
+const KEEP: u32 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum How {
@@ -41,7 +48,7 @@ enum How {
 struct Window {
     /// Where it floats when the Desktop fills the screen.
     home: Rect,
-    /// Where it goes when FractalWM lets go of it.
+    /// Where it goes when fractalWM lets go of it.
     place: Place,
     /// It is not where the user left it, so `home` and `place` say where that was. The user can
     /// move the others at any time, so for those both are read again before they are used.
@@ -59,6 +66,9 @@ struct Window {
     asked: Rect,
     /// How often in a row it did not take that place.
     refused: u8,
+    known: Known,
+    /// When it was first seen. None once the user has moved it.
+    fresh: Option<Instant>,
 }
 
 struct Target {
@@ -103,6 +113,17 @@ pub struct Manager {
     dpi: f64,
     stage: Stage,
     windows: HashMap<WindowId, Window>,
+    /// Saved windows that have a hidden place in the layout, until they open again.
+    waiting: HashMap<WindowId, Known>,
+    /// What the camera showed when the layout was saved, until the windows there are back.
+    resume: Option<NodeId>,
+    /// The virtual desktop the layout is for. Empty while no window could tell.
+    desktop: String,
+    /// Saved layouts for other desktops and monitors.
+    others: Vec<Board>,
+    saved_layouts: String,
+    save_at: Option<Instant>,
+    check_waiting: Option<Instant>,
     /// Most recently used first.
     recent: Vec<WindowId>,
     motion: Option<Motion>,
@@ -140,6 +161,13 @@ impl Manager {
             dpi: win::dpi(),
             stage: Stage::new(area),
             windows: HashMap::new(),
+            waiting: HashMap::new(),
+            resume: None,
+            desktop: String::new(),
+            others: Vec::new(),
+            saved_layouts: String::new(),
+            save_at: None,
+            check_waiting: None,
             recent: Vec::new(),
             motion: None,
             drag: None,
@@ -167,6 +195,8 @@ impl Manager {
         manager.save_places();
         // Windows' own snapping would grab a window that is dragged to the edge of the screen.
         win::set_snapping(false);
+        manager.others = saved::read(&rescue::stored(rescue::LAYOUTS));
+        manager.welcome();
         manager
     }
 
@@ -176,12 +206,17 @@ impl Manager {
 
     /// Whether anything is docked, so that the camera has somewhere to go.
     pub fn is_active(&self) -> bool {
-        !self.suspended && self.layout.root() != self.layout.desktop()
+        !self.suspended && self.layout.sole(self.layout.root()) != self.layout.desktop()
     }
 
     /// Put every window back where it was.
     pub fn quit(&mut self) {
         self.motion = None;
+        self.gap_drag = None;
+        if let Some(d) = self.drag.take() {
+            (self.layout, self.camera) = d.before;
+        }
+        self.save_layouts();
         rescue::put_back(&self.places(), self.snapping);
         self.stage.hide();
     }
@@ -208,6 +243,15 @@ impl Manager {
             self.step();
             return Duration::ZERO;
         }
+        // In the middle of a drag the layout is only a suggestion.
+        if self.drag.is_none() && self.gap_drag.is_none() {
+            if self.check_waiting.take_if(|at| due(*at)).is_some() {
+                self.welcome();
+            }
+            if self.save_at.take_if(|at| due(*at)).is_some() {
+                self.save_layouts();
+            }
+        }
         if self.check_sizes.take_if(|at| due(*at)).is_some() {
             self.look_at_sizes();
         }
@@ -218,6 +262,8 @@ impl Manager {
             self.reveal.map(|(at, _)| at),
             self.check_sizes,
             self.check_desktops,
+            self.check_waiting.filter(|_| self.gap_drag.is_none()),
+            self.save_at.filter(|_| self.gap_drag.is_none()),
         ]
         .into_iter()
         .flatten()
@@ -300,6 +346,7 @@ impl Manager {
                 self.check_desktops = Some(Instant::now() + Duration::from_millis(80));
             }
             EVENT_OBJECT_LOCATIONCHANGE => self.maximised(w),
+            EVENT_OBJECT_NAMECHANGE => self.renamed(w),
             _ => {}
         }
     }
@@ -307,11 +354,14 @@ impl Manager {
     fn command(&mut self, command: Command) {
         match command {
             Command::Shortcuts | Command::Quit => {}
-            Command::FloatAll => self.change(|l| {
-                for w in l.windows() {
-                    l.undock(w);
-                }
-            }),
+            Command::FloatAll => {
+                self.waiting.clear();
+                self.change(|l| {
+                    for w in l.windows() {
+                        l.undock(w);
+                    }
+                });
+            }
             _ if !self.is_active() || self.drag.is_some() => {}
             Command::Everything => self.look(|c, l| c.toggle(l.root(), l)),
             Command::Out => self.look(|c, l| c.step_out(l)),
@@ -386,6 +436,7 @@ impl Manager {
         let before = self.camera.at();
         f(&mut self.camera, &self.layout);
         if self.camera.at() != before {
+            self.resume = None;
             self.leave_view();
             self.refocus = true;
             self.show(true);
@@ -434,9 +485,30 @@ impl Manager {
             icon: None,
             asked: bounds,
             refused: 0,
+            known: win::known(w),
+            fresh: Some(Instant::now()),
         };
         self.windows.insert(w, window);
         self.recent.push(w);
+        self.expect();
+    }
+
+    /// Some windows get their title, or their final one, only after they open.
+    fn renamed(&mut self, w: WindowId) {
+        self.add(w);
+        self.expect();
+        if self.layout.node_of(w).is_some() {
+            // The title is in the saved layout. Some apps change it all the time.
+            let soon = Instant::now() + Duration::from_secs(10);
+            self.save_at.get_or_insert(soon);
+        }
+    }
+
+    /// A window may be one that the saved layout waits for. Look when it has settled a bit.
+    fn expect(&mut self) {
+        if !self.waiting.is_empty() || self.desktop.is_empty() {
+            self.check_waiting = Some(Instant::now() + Duration::from_millis(150));
+        }
     }
 
     /// A floating window is no longer minimised.
@@ -547,7 +619,7 @@ impl Manager {
             .layout
             .window_of(node)
             .and_then(|w| self.windows.get(&w));
-        node == at
+        node == self.layout.sole(at)
             || place
                 .zip(window)
                 .is_some_and(|(r, w)| fit(r, w.min, self.dpi) == Fit::Real)
@@ -560,7 +632,7 @@ impl Manager {
             window.is_some_and(|w| w.how == How::Real)
         };
         let is_over = |w: &WindowId| self.windows.get(w).is_some_and(|w| w.over);
-        let alone = self.layout.window_of(self.camera.at());
+        let alone = self.layout.window_of(self.layout.sole(self.camera.at()));
         let now = top_owner(win::foreground());
         let is_ours = self.windows.contains_key(&now) || self.stage.owns(now);
         let is_good = if is_ours {
@@ -611,7 +683,7 @@ impl Manager {
 
     /// The Desktop on its own is the user's real desktop, so there is no backdrop.
     fn is_bare(&self) -> bool {
-        self.camera.at() == self.layout.desktop()
+        self.layout.sole(self.camera.at()) == self.layout.desktop()
     }
 
     /// Where the Desktop is on the screen. None when the camera looks at something else.
@@ -675,7 +747,7 @@ impl Manager {
                 real: None,
             };
         }
-        let fits = if node == self.camera.at() {
+        let fits = if node == self.layout.sole(self.camera.at()) {
             Fit::Real
         } else {
             fit(r, w.min, self.dpi)
@@ -781,7 +853,7 @@ impl Manager {
                 w.ours = true;
             }
         }
-        // Before anything moves, because FractalWM can be killed at any point after this.
+        // Before anything moves, because fractalWM can be killed at any point after this.
         self.save_places();
         if animate {
             self.start_motion(&targets);
@@ -886,6 +958,7 @@ impl Manager {
             self.draw_marks(false);
         }
         self.check_sizes = Some(Instant::now() + Duration::from_millis(250));
+        self.save_at = Some(Instant::now() + Duration::from_secs(1));
         if std::mem::take(&mut self.refocus) {
             self.focus_in_view();
         }
@@ -1022,7 +1095,7 @@ impl Manager {
         }
     }
 
-    /// See where the user left the windows that FractalWM has not moved.
+    /// See where the user left the windows that fractalWM has not moved.
     fn read_places(&mut self) {
         // A window that is being dragged was read when the drag began.
         let held = self.held();
@@ -1048,7 +1121,7 @@ impl Manager {
         }
     }
 
-    /// Where to put back the windows that FractalWM has moved.
+    /// Where to put back the windows that fractalWM has moved.
     fn places(&self) -> Places {
         let ours = self.windows.iter().filter(|(_, window)| window.ours);
         ours.map(|(&w, window)| (w, window.place)).collect()
@@ -1062,10 +1135,107 @@ impl Manager {
         if rescue::save(&places, self.snapping).is_ok() {
             self.saved = Some(places);
         } else if !std::mem::replace(&mut self.told_unsaved, true) {
-            let text = "If FractalWM is killed, your windows stay where they are at that moment. \
-                        Quitting it still puts them back.";
-            self.tray
-                .notice("FractalWM can't save where your windows were", text);
+            self.tell_unsaved();
+        }
+    }
+
+    fn tell_unsaved(&self) {
+        let text = "If fractalWM is killed, your windows stay where they are at that moment. Your \
+                    layout may not come back next time.";
+        self.tray.notice("fractalWM can't save its files", text);
+    }
+
+    // Layouts that come back
+
+    /// The virtual desktop the user is looking at. Only its windows can tell.
+    fn desktop_id(&self) -> String {
+        let mut here = self
+            .windows
+            .keys()
+            .filter(|w| self.desktops.is_current(**w));
+        here.find_map(|&w| self.desktops.id_of(w))
+            .unwrap_or_default()
+    }
+
+    /// Take the saved layout of this desktop and monitor, if there is one.
+    fn load_layout(&mut self) {
+        self.desktop = self.desktop_id();
+        let monitor = win::monitor();
+        let is_ours = |b: &Board| (&b.desktop, &b.monitor) == (&self.desktop, &monitor);
+        let found = self.others.iter().position(is_ours);
+        if let Some(i) = found {
+            let mut b = self.others.swap_remove(i);
+            // A window was docked before Windows could tell which desktop this is.
+            if !self.layout.windows().is_empty() {
+                return;
+            }
+            let oldest = win::today().saturating_sub(KEEP);
+            b.windows
+                .retain(|&w, k| k.day >= oldest || !b.layout.undock(w));
+            self.camera = Camera::new(&b.layout);
+            self.resume = Some(b.at).filter(|&at| at != b.layout.desktop());
+            (self.layout, self.waiting) = (b.layout, b.windows);
+        }
+    }
+
+    /// Give windows that are back their place in the saved layout.
+    fn welcome(&mut self) {
+        if self.suspended {
+            return;
+        }
+        if self.desktop.is_empty() {
+            self.load_layout();
+        }
+        let is_new = |w: &WindowId, window: &Window| {
+            window.fresh.is_some_and(|at| at.elapsed() < FRESH)
+                && self.layout.node_of(*w).is_none()
+                && self.desktops.is_current(*w)
+        };
+        let new = self.windows.iter().filter(|(w, window)| is_new(w, window));
+        let open: Vec<_> = new.map(|(&w, window)| now_known(w, window)).collect();
+        let found = saved::pair(&self.waiting, &open);
+        if found.is_empty() {
+            return;
+        }
+        for (id, window) in found {
+            let hidden = win::is_minimised(window);
+            self.layout.replace(id, Tab { window, hidden });
+            self.waiting.remove(&id);
+        }
+        // Show what was in view then, unless the user went somewhere else since.
+        if let Some(at) = self.resume.take_if(|at| self.layout.shows(*at)) {
+            self.camera.widen(at);
+        }
+        self.refocus = true;
+        self.show(true);
+    }
+
+    fn save_layouts(&mut self) {
+        if events::has_ended() {
+            return;
+        }
+        let windows = self.layout.windows().into_iter().filter_map(|w| {
+            let open = self.windows.get(&w).map(|window| now_known(w, window));
+            Some((w, open.or_else(|| self.waiting.get(&w).cloned())?))
+        });
+        let board = Board {
+            desktop: self.desktop.clone(),
+            monitor: win::monitor(),
+            windows: windows.collect(),
+            at: self.resume.unwrap_or(self.camera.at()),
+            layout: self.layout.clone(),
+        };
+        let mut boards = self.others.clone();
+        boards.push(board);
+        boards.retain(|b| !b.windows.is_empty());
+        let text = saved::write(&boards);
+        if text == self.saved_layouts {
+            return;
+        }
+        if rescue::store(rescue::LAYOUTS, &text).is_ok() {
+            self.saved_layouts = text;
+        } else if !std::mem::replace(&mut self.told_unsaved, true) {
+            self.tell_unsaved();
         }
     }
 
@@ -1076,13 +1246,16 @@ impl Manager {
         if !self.windows.contains_key(&w) {
             if !self.told_locked && win::is_visible(w) && win::is_locked(w) {
                 self.told_locked = true;
-                let text = "Windows does not let FractalWM move it, so it stays floating.";
+                let text = "Windows does not let fractalWM move it, so it stays floating.";
                 self.tray.notice("This window runs as administrator", text);
             }
             return;
         }
         if self.suspended {
             return;
+        }
+        if let Some(window) = self.windows.get_mut(&w) {
+            window.fresh = None;
         }
         self.let_go();
         self.read_places();
@@ -1483,7 +1656,8 @@ impl Manager {
 
     /// The layout belongs to the virtual desktop it was made on. Step aside on the others.
     fn look_at_desktops(&mut self) {
-        let docked = self.layout.windows();
+        let mut docked = self.layout.windows();
+        docked.retain(|w| self.windows.contains_key(w));
         let is_elsewhere = |w: &WindowId| !self.desktops.is_current(*w);
         let elsewhere: Vec<_> = docked.iter().copied().filter(is_elsewhere).collect();
         // Cloaked on this desktop means that a Store app closed its window.
@@ -1523,6 +1697,14 @@ fn with_drop(d: &Drag, spot: Option<Drop>) -> (Layout, Camera) {
         drop_window(&mut layout, &mut camera, d.window, spot);
     }
     (layout, camera)
+}
+
+/// What is known about a window, with the title it has now.
+fn now_known(w: WindowId, window: &Window) -> Known {
+    let mut known = window.known.clone();
+    known.app.title = win::title(w);
+    known.day = win::today();
+    known
 }
 
 /// The smallest size a window is still usable at.

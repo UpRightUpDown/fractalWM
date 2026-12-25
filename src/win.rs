@@ -5,13 +5,14 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
 use fractalwm::layout::{Rect, WindowId};
+use fractalwm::saved::{App, Known};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT,
+    CloseHandle, ERROR_ACCESS_DENIED, FILETIME, GetLastError, HWND, LPARAM, POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow,
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
@@ -21,7 +22,8 @@ use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
+    GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -75,6 +77,28 @@ pub fn screen() -> (Rect, Rect) {
         GetMonitorInfoW(primary(), &mut info);
         (from_rect(info.rcMonitor), from_rect(info.rcWork))
     }
+}
+
+/// A name for the main monitor that stays the same after a restart.
+pub fn monitor() -> String {
+    unsafe {
+        let mut info: MONITORINFOEXW = zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        GetMonitorInfoW(primary(), (&raw mut info).cast());
+        let mut device: DISPLAY_DEVICEW = zeroed();
+        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+        let flags = EDD_GET_DEVICE_INTERFACE_NAME;
+        if EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut device, flags) != 0 {
+            return text(&device.DeviceID);
+        }
+        text(&info.szDevice)
+    }
+}
+
+/// The text in a buffer that Windows filled, up to the zero at its end.
+fn text(buffer: &[u16]) -> String {
+    let end = buffer.iter().position(|&c| c == 0);
+    String::from_utf16_lossy(&buffer[..end.unwrap_or(buffer.len())])
 }
 
 pub fn dpi() -> f64 {
@@ -203,6 +227,44 @@ pub fn process(w: WindowId) -> u32 {
     pid
 }
 
+/// What tells a window apart from others, also after a restart.
+pub fn known(w: WindowId) -> Known {
+    let (mut program, mut started) = (String::new(), 0);
+    let id = process(w);
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if !handle.is_null() {
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            if QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) != 0 {
+                program = text(&buffer);
+            }
+            let mut times: [FILETIME; 4] = zeroed();
+            let [made, ended, kernel, user] = &mut times;
+            GetProcessTimes(handle, made, ended, kernel, user);
+            started = (made.dwHighDateTime as u64) << 32 | made.dwLowDateTime as u64;
+            CloseHandle(handle);
+        }
+    }
+    Known {
+        window: w,
+        process: id,
+        started,
+        day: today(),
+        app: App {
+            program,
+            class: class(w),
+            title: title(w),
+        },
+    }
+}
+
+/// Days since 1970.
+pub fn today() -> u32 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |s| (s.as_secs() / 86_400) as u32)
+}
+
 pub fn owner(w: WindowId) -> WindowId {
     unsafe { GetWindow(hwnd(w), GW_OWNER) as WindowId }
 }
@@ -251,7 +313,7 @@ pub fn is_on_main(w: WindowId) -> bool {
     unsafe { MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONULL) == primary() }
 }
 
-/// A normal app window on the main monitor, which FractalWM may arrange.
+/// A normal app window on the main monitor, which fractalWM may arrange.
 pub fn is_app_window(w: WindowId) -> bool {
     is_visible(w)
         && !is_minimised(w)
@@ -367,5 +429,35 @@ impl Desktops {
             method(self.0, hwnd(w), &mut current)
         };
         result < 0 || current != 0
+    }
+
+    /// The desktop a window is on. None when Windows can't say.
+    pub fn id_of(&self, w: WindowId) -> Option<String> {
+        type DesktopOf = unsafe extern "system" fn(*mut c_void, HWND, *mut GUID) -> i32;
+        if self.0.is_null() {
+            return None;
+        }
+        let mut id = GUID::from_u128(0);
+        // SAFETY: as above. This is the method after that one.
+        let result = unsafe {
+            let table = *(self.0 as *const *const *const c_void);
+            let method: DesktopOf = std::mem::transmute(*table.add(4));
+            method(self.0, hwnd(w), &mut id)
+        };
+        let GUID {
+            data1,
+            data2,
+            data3,
+            data4,
+        } = id;
+        let number = u64::from_be_bytes(data4);
+        // Windows that show on every desktop have one of the last two.
+        const NONE: [&str; 3] = [
+            "00000000000000000000000000000000",
+            "bb64d5b74de34ab2a87cdb7601aea7dc",
+            "c2ddea6866f24cf982641bfd00fbbbac",
+        ];
+        let id = format!("{data1:08x}{data2:04x}{data3:04x}{number:016x}");
+        (result >= 0 && !NONE.contains(&id.as_str())).then_some(id)
     }
 }

@@ -47,6 +47,7 @@ impl Scene {
             w: 1.0,
             h: 1.0,
         };
+        let at = layout.sole(at);
         let part = layout.rect_of(at, unit).unwrap_or(unit);
         // Leaves give up half a gap on every side. A leaf on its own gets that back.
         let is_leaf = layout.axis(at).is_none();
@@ -104,14 +105,15 @@ impl Scene {
 /// Dock `window`, which is not docked yet, where it was dropped, and keep it in view.
 pub fn drop_window(layout: &mut Layout, camera: &mut Camera, window: WindowId, spot: Drop) {
     let before = layout.clone();
+    let view = layout.sole(camera.at());
     match spot {
-        Drop::Beside(node, side) if node != camera.at() => {
+        Drop::Beside(node, side) if node != view => {
             layout.dock(window, node, side);
             camera.follow(&before, layout);
         }
         // Beside the only thing in view is along the edge of the view.
         Drop::Beside(_, side) | Drop::Edge(side) => {
-            let group = layout.dock_beside_group(window, camera.at(), side);
+            let group = layout.dock_beside_group(window, view, side);
             camera.follow(&before, layout);
             camera.widen(group);
         }

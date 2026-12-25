@@ -6,7 +6,7 @@
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ const EVERYTHING: usize = 0;
 const FOCUSED: usize = 9;
 /// Its number in the menu of the icon by the clock.
 const FLOAT_ALL: usize = 6;
+const DESKTOP: &str = "fractalWM-test";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -100,7 +101,7 @@ fn find(class: &str) -> Win {
 
 fn backdrop() -> Win {
     // The window for outlines has the same class, and is owned by the backdrop.
-    let first = find("FractalWM.Backdrop");
+    let first = find("fractalWM.Backdrop");
     let owner = unsafe { GetWindow(first.h(), GW_OWNER) } as isize;
     if owner == 0 { first } else { Win(owner) }
 }
@@ -119,10 +120,18 @@ fn wait_until(what: &str, is_so: impl Fn() -> bool) {
 
 /// Windows that answer messages on a thread of their own, as an app's would.
 fn open_windows(desktop: usize, places: Vec<Edges>) -> Vec<Win> {
+    let titled = |(i, place)| (format!("Window {i}"), place);
+    open(
+        desktop,
+        places.into_iter().enumerate().map(titled).collect(),
+    )
+}
+
+fn open(desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || unsafe {
         SetThreadDesktop(desktop as _);
-        let class = wide("FractalWM.Test");
+        let class = wide("fractalWM.Test");
         let info = WNDCLASSW {
             lpfnWndProc: Some(DefWindowProcW),
             hInstance: GetModuleHandleW(null()),
@@ -130,8 +139,8 @@ fn open_windows(desktop: usize, places: Vec<Edges>) -> Vec<Win> {
             ..zeroed()
         };
         RegisterClassW(&info);
-        for (i, [l, t, r, b]) in places.into_iter().enumerate() {
-            let title = wide(&format!("Window {i}"));
+        for (title, [l, t, r, b]) in windows {
+            let title = wide(&title);
             let w = CreateWindowExW(
                 0,
                 class.as_ptr(),
@@ -157,19 +166,37 @@ fn open_windows(desktop: usize, places: Vec<Edges>) -> Vec<Win> {
     receive.iter().collect()
 }
 
+/// Only one copy of fractalWM can run.
+static ONE: Mutex<()> = Mutex::new(());
+
+/// A desktop to run on, and the work area there.
+fn desktop() -> (MutexGuard<'static, ()>, usize, Edges) {
+    let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let name = wide(DESKTOP);
+        let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+        assert!(!desktop.is_null(), "could not make a desktop to test on");
+        assert!(SetThreadDesktop(desktop) != 0);
+        let mut r: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0);
+        (one, desktop as usize, edges(r))
+    }
+}
+
 struct App {
     process: HANDLE,
     folder: PathBuf,
 }
 
 impl App {
-    fn start(desktop: &str) -> App {
+    fn start() -> App {
         let folder = std::env::temp_dir().join(format!("fractalwm-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         // The copy that watches for a kill inherits this too.
         unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
         let mut command = wide(&format!("\"{}\"", env!("CARGO_BIN_EXE_fractalwm")));
-        let mut desktop = wide(desktop);
+        let mut desktop = wide(DESKTOP);
         unsafe {
             let mut start: STARTUPINFOW = zeroed();
             start.cb = size_of::<STARTUPINFOW>() as u32;
@@ -187,13 +214,13 @@ impl App {
                 &start,
                 &mut made,
             );
-            assert!(ok != 0, "could not start FractalWM");
+            assert!(ok != 0, "could not start fractalWM");
             CloseHandle(made.hThread);
             let app = App {
                 process: made.hProcess,
                 folder,
             };
-            wait_until("FractalWM to start", || {
+            wait_until("fractalWM to start", || {
                 app.assert_running();
                 app.file().exists()
             });
@@ -203,8 +230,20 @@ impl App {
         }
     }
 
+    /// Start it once more, with the files it left.
+    fn start_again(self) -> App {
+        let app = App::start();
+        unsafe { CloseHandle(self.process) };
+        std::mem::forget(self);
+        app
+    }
+
     fn file(&self) -> PathBuf {
-        self.folder.join("FractalWM").join("windows.txt")
+        self.folder.join("fractalWM").join("windows.txt")
+    }
+
+    fn layouts(&self) -> PathBuf {
+        self.file().with_file_name("layouts.txt")
     }
 
     #[track_caller]
@@ -212,16 +251,16 @@ impl App {
         let state = unsafe { WaitForSingleObject(self.process, 0) };
         assert_eq!(
             state, WAIT_TIMEOUT,
-            "FractalWM stopped. Is another copy running, or are you an administrator?"
+            "fractalWM stopped. Is another copy running, or are you an administrator?"
         );
     }
 
     fn press(&self, shortcut: usize) {
-        unsafe { PostMessageW(find("FractalWM.Owner").h(), WM_HOTKEY, shortcut, 0) };
+        unsafe { PostMessageW(find("fractalWM.Owner").h(), WM_HOTKEY, shortcut, 0) };
     }
 
     fn pick(&self, item: usize) {
-        unsafe { PostMessageW(find("FractalWM.Owner").h(), WM_COMMAND, item, 0) };
+        unsafe { PostMessageW(find("fractalWM.Owner").h(), WM_COMMAND, item, 0) };
     }
 
     /// The Desktop on its own, which is the real desktop without a backdrop.
@@ -234,7 +273,7 @@ impl App {
 
     fn quit(&self) {
         unsafe {
-            PostMessageW(find("FractalWM.Owner").h(), WM_CLOSE, 0, 0);
+            PostMessageW(find("fractalWM.Owner").h(), WM_CLOSE, 0, 0);
             assert_eq!(WaitForSingleObject(self.process, 8000), WAIT_OBJECT_0);
         }
     }
@@ -271,20 +310,9 @@ fn is_near(a: Edges, b: Edges) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 3)
 }
 
-// One test, because only one copy of FractalWM can run.
 #[test]
 fn docks_zooms_and_puts_everything_back() {
-    let name = "FractalWM-test";
-    let area = unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let desktop = CreateDesktopW(wide(name).as_ptr(), null(), null(), 0, GENERIC_ALL, null());
-        assert!(!desktop.is_null(), "could not make a desktop to test on");
-        assert!(SetThreadDesktop(desktop) != 0);
-        let mut r: RECT = zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0);
-        (edges(r), desktop as usize)
-    };
-    let ([left, top, right, bottom], desktop) = area;
+    let (_one, desktop, [left, top, right, bottom]) = desktop();
     let (width, middle) = (right - left, (left + right) / 2);
     let windows = open_windows(
         desktop,
@@ -309,7 +337,7 @@ fn docks_zooms_and_puts_everything_back() {
     let docks = windows_docks();
 
     // Starting moves nothing.
-    let app = App::start(name);
+    let app = App::start();
     assert_eq!(all(), before);
     assert!(!windows_docks(), "Windows would grab the windows we drag");
 
@@ -368,7 +396,7 @@ fn docks_zooms_and_puts_everything_back() {
 
     // A docked window is off the screen while the Desktop is on its own. An app that hides it and
     // shows it again gets it back where it was, and so does floating it from the menu.
-    let app = App::start(name);
+    let app = App::start();
     a.drag_to_the_left_edge();
     wait_until("the first to dock for the desktop", || {
         a.edges()[0] - left < 30
@@ -418,7 +446,7 @@ fn docks_zooms_and_puts_everything_back() {
     drop(app);
 
     // Killed halfway, the other copy puts everything back.
-    let app = App::start(name);
+    let app = App::start();
     a.drag_to_the_left_edge();
     wait_until("the first to dock again", || a.edges()[0] - left < 30);
     c.drag_to_the_left_edge();
@@ -432,7 +460,7 @@ fn docks_zooms_and_puts_everything_back() {
 
     // A window that closes gives its space to the others, even in the middle of a drag.
     drop(app);
-    let app = App::start(name);
+    let app = App::start();
     a.drag_to_the_left_edge();
     b.drag_to_the_left_edge();
     wait_until("both to dock again", || a.edges()[0] - left > 60);
@@ -445,5 +473,63 @@ fn docks_zooms_and_puts_everything_back() {
         a.edges()[0] - left < 30
     });
     app.assert_running();
+    app.quit();
+}
+
+#[test]
+fn layouts_come_back() {
+    let (_one, desktop, [left, ..]) = desktop();
+    let windows = open_windows(desktop, vec![[200, 150, 1000, 700], [300, 200, 1050, 720]]);
+    let [a, b] = windows[..] else {
+        panic!("two windows")
+    };
+    let before = [a.edges(), b.edges()];
+    let is_first = |w: Win| w.edges()[0] - left < 30;
+    let is_second = |w: Win| w.edges()[0] - left > 60 && w.edges()[1] < 30;
+
+    let app = App::start();
+    a.drag_to_the_left_edge();
+    b.drag_to_the_left_edge();
+    wait_until("both to dock", || is_first(b) && is_second(a));
+    app.quit();
+    wait_until("both to be back", || {
+        is_near(a.edges(), before[0]) && is_near(b.edges(), before[1])
+    });
+
+    // The same windows, so there is no doubt.
+    let app = app.start_again();
+    wait_until("the layout to be back", || is_first(b) && is_second(a));
+    app.quit();
+
+    // One of them closed. When it opens again it gets its place, and other windows don't.
+    unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
+    let app = app.start_again();
+    wait_until("the one that is left", || is_first(a));
+    let place = [350, 220, 1000, 700];
+    let other = open(desktop, vec![("Another".into(), place)])[0];
+    let floats = other.edges();
+    sleep(Duration::from_millis(1200));
+    assert!(is_near(other.edges(), floats) && is_first(a));
+    let b = open(desktop, vec![("Window 1".into(), place)])[0];
+    wait_until("the second to be back", || is_first(b) && is_second(a));
+
+    // Signing out closes every app, and the layout must not follow that.
+    sleep(Duration::from_millis(1500));
+    unsafe { SendMessageW(find("fractalWM.Owner").h(), WM_ENDSESSION, 1, 0) };
+    wait_until("both to be back for signing out", || {
+        is_near(a.edges(), before[0]) && is_near(b.edges(), floats)
+    });
+    unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
+    sleep(Duration::from_millis(1500));
+    app.kill();
+    let saved = std::fs::read_to_string(app.layouts()).unwrap();
+    assert!(saved.contains("Window 0") && saved.contains("Window 1"));
+
+    // Another program wrote nonsense.
+    std::fs::write(app.layouts(), saved.replace("\t", "\t9")).unwrap();
+    let app = app.start_again();
+    sleep(Duration::from_millis(500));
+    app.assert_running();
+    assert!(is_near(a.edges(), before[0]));
     app.quit();
 }

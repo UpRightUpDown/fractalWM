@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fractalwm::layout::{Side, WindowId};
 
@@ -58,4 +59,15 @@ pub fn is_empty() -> bool {
 
 pub fn next() -> Option<Event> {
     QUEUE.with_borrow_mut(VecDeque::pop_front)
+}
+
+static ENDED: AtomicBool = AtomicBool::new(false);
+
+/// The user is signing out. Apps close one after another now, and that must not change the layout.
+pub fn end() {
+    ENDED.store(true, Ordering::Relaxed);
+}
+
+pub fn has_ended() -> bool {
+    ENDED.load(Ordering::Relaxed)
 }

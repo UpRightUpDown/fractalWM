@@ -1,6 +1,6 @@
-//! Puts every window back where it was, also when FractalWM is killed.
+//! Puts every window back where it was, also when fractalWM is killed.
 //!
-//! The places are kept in a small file. A second copy of FractalWM waits for the first one to end,
+//! The places are kept in a small file. A second copy of fractalWM waits for the first one to end,
 //! and if the file is still there by then, the first one did not get to clean up.
 
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::win::{self, hwnd};
 
-/// Where a window goes when FractalWM lets go of it.
+/// Where a window goes when fractalWM lets go of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     process: u32,
@@ -95,13 +95,17 @@ fn empty() -> WINDOWPLACEMENT {
 
 pub type Places = HashMap<WindowId, Place>;
 
-pub fn folder() -> PathBuf {
+const PLACES: &str = "windows.txt";
+/// The layouts, for the next start.
+pub const LAYOUTS: &str = "layouts.txt";
+
+fn folder() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA").map_or_else(env::temp_dir, PathBuf::from);
-    base.join("FractalWM")
+    base.join("fractalWM")
 }
 
 fn file() -> PathBuf {
-    folder().join("windows.txt")
+    folder().join(PLACES)
 }
 
 /// The first line has the process that wrote the file, and whether Windows' own snapping was on.
@@ -112,11 +116,21 @@ pub fn save(places: &Places, snapping: bool) -> io::Result<()> {
         let [l, t, r, b] = p.normal;
         text += &format!("{w} {} {} {l} {t} {r} {b}\n", p.process, p.maximised as u8);
     }
+    store(PLACES, &text)
+}
+
+/// Write one of our files. It is written aside first, so that being killed halfway leaves the old
+/// one whole.
+pub fn store(name: &str, text: &str) -> io::Result<()> {
+    let file = folder().join(name);
+    let new = file.with_extension("new");
     fs::create_dir_all(folder())?;
-    // Written aside first, so that being killed halfway leaves the old file whole.
-    let new = file().with_extension("new");
     fs::write(&new, text)?;
-    fs::rename(new, file())
+    fs::rename(new, file)
+}
+
+pub fn stored(name: &str) -> String {
+    fs::read_to_string(folder().join(name)).unwrap_or_default()
 }
 
 fn load() -> Option<(u32, Places, bool)> {
@@ -142,7 +156,7 @@ fn load() -> Option<(u32, Places, bool)> {
 }
 
 /// Put everything back that the file knows about. With a process, only if that one wrote it: when
-/// FractalWM is started again at once, the file already belongs to the next copy.
+/// fractalWM is started again at once, the file already belongs to the next copy.
 pub fn restore(from: Option<u32>) {
     let Some((writer, places, snapping)) = load() else {
         return;

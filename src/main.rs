@@ -16,7 +16,8 @@ use fractalwm::layout::{Side, WindowId};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    CreateMutexW, GetCurrentThread, SetProcessShutdownParameters, SetThreadPriority,
+    THREAD_PRIORITY_HIGHEST,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::HiDpi::{
@@ -99,7 +100,7 @@ fn main() {
         // The saved places are in a folder that every program of this user can change. With
         // administrator rights, those programs could use us to reach files they must not.
         say(
-            "FractalWM does not run as administrator, because other programs could then use it to \
+            "fractalWM does not run as administrator, because other programs could then use it to \
              get those rights.\n\nStart it the normal way. Windows that run as administrator stay \
              floating.",
         );
@@ -113,7 +114,7 @@ fn main() {
         return;
     }
     unsafe {
-        let lock = CreateMutexW(null(), 1, wide("FractalWM.Running").as_ptr());
+        let lock = CreateMutexW(null(), 1, wide("fractalWM.Running").as_ptr());
         if lock.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
@@ -123,10 +124,12 @@ fn main() {
     if let Err(e) = rescue::start_guard() {
         // Without it, being killed would leave windows scattered.
         say(&format!(
-            "FractalWM could not start its safety copy, so it did not start.\n\n{e}"
+            "fractalWM could not start its safety copy, so it did not start.\n\n{e}"
         ));
         return;
     }
+    // Hear about signing out before the other apps close, while the layout is still whole.
+    unsafe { SetProcessShutdownParameters(0x3ff, 0) };
     let owner = make_owner();
     let mut manager = Manager::new(owner);
     watch_windows();
@@ -148,6 +151,10 @@ fn run(manager: &mut Manager) {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+        }
+        if events::has_ended() {
+            unsafe { WaitMessage() };
+            continue;
         }
         while let Some(event) = events::next() {
             match event {
@@ -179,7 +186,7 @@ fn say(text: &str) {
         MessageBoxW(
             null_mut(),
             text.as_ptr(),
-            wide("FractalWM").as_ptr(),
+            wide("fractalWM").as_ptr(),
             MB_SETFOREGROUND,
         );
     };
@@ -193,7 +200,7 @@ fn say(text: &str) {
 fn make_owner() -> HWND {
     unsafe {
         let instance = GetModuleHandleW(null());
-        let name = wide("FractalWM.Owner");
+        let name = wide("fractalWM.Owner");
         let class = WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: instance,
@@ -233,7 +240,10 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => events::push(Event::ScreenChanged),
         // The user is signing out. Windows closes the apps itself.
-        WM_ENDSESSION if wp != 0 => rescue::restore(None),
+        WM_ENDSESSION if wp != 0 => {
+            events::end();
+            rescue::restore(None);
+        }
         WM_CLOSE => events::push(Event::Command(Command::Quit)),
         m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => events::push(Event::TaskbarCreated),
         _ => return unsafe { DefWindowProcW(w, message, wp, lp) },
@@ -262,6 +272,7 @@ fn watch_windows() {
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
         (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
         (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+        (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
         (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
     ];
     for (from, to) in ranges {

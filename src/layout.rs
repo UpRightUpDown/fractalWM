@@ -98,8 +98,37 @@ struct Node {
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
     Desktop,
-    Window { window: WindowId, hidden: bool },
-    Split { axis: Axis, children: Vec<Child> },
+    /// One window, or several that share a place as tabs. `front` is the one that shows. When that
+    /// one is hidden, a neighbour shows in its place.
+    Stack {
+        tabs: Vec<Tab>,
+        front: usize,
+    },
+    Split {
+        axis: Axis,
+        children: Vec<Child>,
+    },
+}
+
+/// A window in a layout. A hidden one keeps its place and takes no space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tab {
+    pub window: WindowId,
+    pub hidden: bool,
+}
+
+/// A layout as plain data, to save it and to build it again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Desktop,
+    Stack {
+        tabs: Vec<Tab>,
+        front: usize,
+    },
+    Split {
+        axis: Axis,
+        children: Vec<(f64, Shape)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -145,16 +174,22 @@ impl Layout {
         self.root.find(id).is_some()
     }
 
+    /// Whether a node is here and takes space.
+    pub fn shows(&self, id: NodeId) -> bool {
+        self.root.find(id).is_some_and(Node::shows)
+    }
+
     pub fn node_of(&self, window: WindowId) -> Option<NodeId> {
         let mut found = None;
         self.root.each_leaf(&mut |n| {
-            if n.window() == Some(window) {
+            if n.tabs().iter().any(|t| t.window == window) {
                 found = Some(n.id);
             }
         });
         found
     }
 
+    /// The window that shows in a leaf.
     pub fn window_of(&self, id: NodeId) -> Option<WindowId> {
         self.root.find(id)?.window()
     }
@@ -167,9 +202,25 @@ impl Layout {
     pub fn windows_in(&self, id: NodeId) -> Vec<WindowId> {
         let mut out = Vec::new();
         if let Some(n) = self.root.find(id) {
-            n.each_leaf(&mut |n| out.extend(n.window()));
+            n.each_leaf(&mut |n| out.extend(n.tabs().iter().map(|t| t.window)));
         }
         out
+    }
+
+    /// The windows that share a leaf and are not hidden, in the order of their tabs.
+    pub fn tabs(&self, id: NodeId) -> Vec<WindowId> {
+        let tabs = self.root.find(id).map_or(&[][..], Node::tabs);
+        let shown = tabs.iter().filter(|t| !t.hidden);
+        shown.map(|t| t.window).collect()
+    }
+
+    /// What is really in view when `id` fills the screen. A space with one child that takes space
+    /// looks the same as that child.
+    pub fn sole(&self, id: NodeId) -> NodeId {
+        match self.children(id)[..] {
+            [only] => self.sole(only),
+            _ => id,
+        }
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
@@ -240,20 +291,112 @@ impl Layout {
         split
     }
 
+    /// Add `window`, which is not docked yet, to the tabs of a leaf, and show it there.
+    pub fn add_tab(&mut self, window: WindowId, target: NodeId) {
+        if let Some(Kind::Stack { tabs, front }) = self.kind_mut(target) {
+            *front = (*front + 1).min(tabs.len());
+            let hidden = false;
+            tabs.insert(*front, Tab { window, hidden });
+        }
+    }
+
+    /// Show a window in front of the others it shares a place with.
+    pub fn bring(&mut self, window: WindowId) {
+        let leaf = self.node_of(window);
+        if let Some(Kind::Stack { tabs, front }) = leaf.and_then(|id| self.kind_mut(id)) {
+            *front = tabs.iter().position(|t| t.window == window).unwrap_or(0);
+        }
+    }
+
+    /// Put another window in the place of `old`.
+    pub fn replace(&mut self, old: WindowId, new: Tab) {
+        if let Some(tab) = self.tab_mut(old) {
+            *tab = new;
+        }
+    }
+
+    fn kind_mut(&mut self, id: NodeId) -> Option<&mut Kind> {
+        self.root.find_mut(id).map(|n| &mut n.kind)
+    }
+
+    fn tab_mut(&mut self, window: WindowId) -> Option<&mut Tab> {
+        let leaf = self.node_of(window)?;
+        match self.kind_mut(leaf)? {
+            Kind::Stack { tabs, .. } => tabs.iter_mut().find(|t| t.window == window),
+            _ => None,
+        }
+    }
+
     /// Remove a window. Its neighbours take the space. Returns whether it was docked.
     pub fn undock(&mut self, window: WindowId) -> bool {
         self.root.remove(window)
     }
 
-    /// A hidden window keeps its place in the tree and takes no space.
+    /// A hidden window keeps its place in the tree and takes no space. One that comes back shows
+    /// in front of its tabs.
     pub fn set_hidden(&mut self, window: WindowId, hide: bool) {
-        if let Some(Node {
-            kind: Kind::Window { hidden, .. },
-            ..
-        }) = self.node_of(window).and_then(|id| self.root.find_mut(id))
-        {
-            *hidden = hide;
+        if let Some(tab) = self.tab_mut(window) {
+            tab.hidden = hide;
         }
+        if !hide {
+            self.bring(window);
+        }
+    }
+
+    pub fn shape(&self) -> Shape {
+        self.root.shape()
+    }
+
+    /// Nodes get their number in reading order, a space before what is in it. None when the shape
+    /// can't be a layout.
+    pub fn from_shape(shape: Shape) -> Option<Self> {
+        let mut made = Layout {
+            desktop: NodeId::MAX,
+            next: 0,
+            ..Layout::new()
+        };
+        made.root = made.build(shape)?;
+        let mut windows = made.windows();
+        let count = windows.len();
+        windows.sort();
+        windows.dedup();
+        (made.desktop != NodeId::MAX && windows.len() == count).then_some(made)
+    }
+
+    fn build(&mut self, shape: Shape) -> Option<Node> {
+        let id = self.next;
+        self.next += 1;
+        let kind = match shape {
+            Shape::Desktop if self.desktop == NodeId::MAX => {
+                self.desktop = id;
+                Kind::Desktop
+            }
+            Shape::Desktop => return None,
+            Shape::Stack { tabs, front } if front < tabs.len() => Kind::Stack { tabs, front },
+            Shape::Stack { .. } => return None,
+            Shape::Split { axis, children } => {
+                let good = |share: f64| share > 0.0 && share.is_finite();
+                if children.len() < 2 || !children.iter().all(|(share, _)| good(*share)) {
+                    return None;
+                }
+                let total: f64 = children.iter().map(|(share, _)| share).sum();
+                let mut made = Vec::new();
+                for (share, shape) in children {
+                    let (share, node) = (share / total, self.build(shape)?);
+                    made.push(Child { share, node });
+                }
+                let children = made;
+                Kind::Split { axis, children }
+            }
+        };
+        Some(Node { id, kind })
+    }
+
+    /// The number `from_shape` gives a node, once this layout is saved and built again.
+    pub fn index_of(&self, id: NodeId) -> Option<NodeId> {
+        let mut all = Vec::new();
+        self.root.each(&mut |n| all.push(n.id));
+        all.iter().position(|&n| n == id).map(|i| i as NodeId)
     }
 
     /// Move the gap after child `index` by a part of the split's length.
@@ -339,26 +482,61 @@ impl Layout {
         self.next += 1;
         Node {
             id,
-            kind: Kind::Window {
-                window,
-                hidden: false,
+            kind: Kind::Stack {
+                tabs: vec![Tab {
+                    window,
+                    hidden: false,
+                }],
+                front: 0,
             },
         }
     }
 }
 
 impl Node {
+    fn tabs(&self) -> &[Tab] {
+        match &self.kind {
+            Kind::Stack { tabs, .. } => tabs,
+            _ => &[],
+        }
+    }
+
+    /// The window that shows here, or would if it was not hidden.
     fn window(&self) -> Option<WindowId> {
-        match self.kind {
-            Kind::Window { window, .. } => Some(window),
-            _ => None,
+        let Kind::Stack { tabs, front } = &self.kind else {
+            return None;
+        };
+        let (before, after) = tabs.split_at(*front);
+        let nearest = after.iter().chain(before.iter().rev());
+        let shown = nearest.clone().find(|t| !t.hidden);
+        shown.or(nearest.clone().next()).map(|t| t.window)
+    }
+
+    fn each(&self, f: &mut impl FnMut(&Node)) {
+        f(self);
+        if let Kind::Split { children, .. } = &self.kind {
+            children.iter().for_each(|c| c.node.each(f));
+        }
+    }
+
+    fn shape(&self) -> Shape {
+        match &self.kind {
+            Kind::Desktop => Shape::Desktop,
+            Kind::Stack { tabs, front } => Shape::Stack {
+                tabs: tabs.clone(),
+                front: *front,
+            },
+            Kind::Split { axis, children } => Shape::Split {
+                axis: *axis,
+                children: children.iter().map(|c| (c.share, c.node.shape())).collect(),
+            },
         }
     }
 
     fn shows(&self) -> bool {
         match &self.kind {
             Kind::Desktop => true,
-            Kind::Window { hidden, .. } => !hidden,
+            Kind::Stack { tabs, .. } => tabs.iter().any(|t| !t.hidden),
             Kind::Split { children, .. } => children.iter().any(|c| c.node.shows()),
         }
     }
@@ -477,13 +655,22 @@ impl Node {
     }
 
     fn remove(&mut self, window: WindowId) -> bool {
+        if let Kind::Stack { tabs, front } = &mut self.kind {
+            let Some(i) = tabs.iter().position(|t| t.window == window) else {
+                return false;
+            };
+            // The next tab moves up to the front. After the last one, it is the one before.
+            tabs.remove(i);
+            if i < *front || *front == tabs.len() {
+                *front = front.saturating_sub(1);
+            }
+            return true;
+        }
         let Kind::Split { children, .. } = &mut self.kind else {
             return false;
         };
-        if let Some(i) = children
-            .iter()
-            .position(|c| c.node.window() == Some(window))
-        {
+        let is_only = |n: &Node| matches!(n.tabs(), [t] if t.window == window);
+        if let Some(i) = children.iter().position(|c| is_only(&c.node)) {
             let gone = children.remove(i).share;
             // The neighbours on each side take it. Shares only matter relative to each other, so
             // the windows further away keep their size when the total stays the same.
