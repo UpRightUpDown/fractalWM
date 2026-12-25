@@ -1488,6 +1488,8 @@ impl Screen {
         let is_full = win::is_maximised(w);
         let mut from = win::bounds(w);
         let mut was_maximised = is_full;
+        self.let_go();
+        self.read_places();
         if let Some(window) = self.desk.windows.get_mut(&w) {
             window.fresh = None;
             // Windows makes it small at once, and that may have been seen before this.
@@ -1499,14 +1501,13 @@ impl Screen {
                 if !is_full {
                     from = self.area;
                 }
+                // It may be getting small this very moment, so what was just read can be wrong.
                 if !window.ours {
                     (window.home, window.asked) = (from, from);
                     (window.place, window.ours) = (place, true);
                 }
             }
         }
-        self.let_go();
-        self.read_places();
         self.drag = Some(Drag {
             window: w,
             from,
