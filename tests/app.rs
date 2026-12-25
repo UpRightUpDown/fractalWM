@@ -239,6 +239,7 @@ fn registry() -> String {
 
 struct App {
     process: HANDLE,
+    thread: HANDLE,
     folder: PathBuf,
 }
 
@@ -276,9 +277,9 @@ impl App {
                 &mut made,
             );
             assert!(ok != 0, "could not start fractalWM");
-            CloseHandle(made.hThread);
             let app = App {
                 process: made.hProcess,
+                thread: made.hThread,
                 folder,
             };
             wait_until("fractalWM to start", || {
@@ -295,9 +296,19 @@ impl App {
     fn start_again(self) -> App {
         let pretend = std::fs::read_to_string(self.folder.join("pretend.txt")).unwrap();
         let app = App::start_with(&pretend);
-        unsafe { CloseHandle(self.process) };
+        unsafe {
+            CloseHandle(self.process);
+            CloseHandle(self.thread);
+        }
         std::mem::forget(self);
         app
+    }
+
+    /// Let something happen before fractalWM can look at it.
+    fn hold_up(&self, meanwhile: impl Fn()) {
+        assert_ne!(unsafe { SuspendThread(self.thread) }, u32::MAX);
+        meanwhile();
+        unsafe { ResumeThread(self.thread) };
     }
 
     fn file(&self) -> PathBuf {
@@ -360,7 +371,10 @@ impl Drop for App {
         while self.file().exists() && start.elapsed() < Duration::from_secs(8) {
             sleep(Duration::from_millis(40));
         }
-        unsafe { CloseHandle(self.process) };
+        unsafe {
+            CloseHandle(self.process);
+            CloseHandle(self.thread);
+        }
         let _ = std::fs::remove_dir_all(&self.folder);
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&registry()).as_ptr()) };
     }
@@ -615,16 +629,24 @@ fn windows_come_back_in_the_state_they_were_in() {
         panic!("two windows")
     };
     let (small, before) = ([240, 150, 900, 700], b.edges());
+    let small_edges = a.edges();
     let is_maximised = || unsafe { IsZoomed(a.h()) != 0 };
     unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
     wait_until("the window to be maximised", is_maximised);
     // Windows makes a maximised window small once the user drags it.
-    let dock = || {
+    let pull = || {
         a.tell(EVENT_SYSTEM_MOVESIZESTART);
         unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+        wait_until("it to get small", || is_near(a.edges(), small_edges));
+    };
+    let let_go = || {
         a.move_to_the_left_edge();
         a.tell(EVENT_SYSTEM_MOVESIZEEND);
         wait_until("it to dock", || a.edges()[0] - left < 30 && !is_maximised());
+    };
+    let dock = || {
+        pull();
+        let_go();
     };
     let app = App::start();
     // Esc in such a drag. Windows gives it the size back, but does not maximise it.
@@ -648,6 +670,12 @@ fn windows_come_back_in_the_state_they_were_in() {
     app.pick(FLOAT_ALL);
     wait_until("it to be maximised after floating", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
+    sleep(Duration::from_millis(500));
+    // fractalWM can be late, and then the window is small already when it hears of the drag.
+    app.hold_up(pull);
+    let_go();
+    app.pick(FLOAT_ALL);
+    wait_until("it to be maximised after a late drag", is_maximised);
     sleep(Duration::from_millis(500));
     dock();
     app.quit();

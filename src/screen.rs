@@ -52,6 +52,9 @@ pub struct Window {
     /// It is not where the user left it, so `home` and `place` say where that was. The user can
     /// move the others at any time, so for those both are read again before they are used.
     pub ours: bool,
+    /// Its place while it is maximised, noted when Windows told. Windows makes such a window small
+    /// as soon as the user drags it, so once we hear of the drag it can be too late to ask.
+    full: Option<Place>,
     /// It floats over a view without the Desktop, because the user opened or put it there. It
     /// stays until the camera moves.
     over: bool,
@@ -634,6 +637,7 @@ impl Screen {
             home: bounds,
             place: Place::of(w),
             ours: false,
+            full: full(w),
             over: self.desktop_view().is_none(),
             min: smallest(w, resizable, self.dpi),
             resizable,
@@ -653,6 +657,7 @@ impl Screen {
     /// Take over a window from another monitor, or from another virtual desktop.
     pub fn adopt(&mut self, w: WindowId, mut window: Window) {
         window.fit_to(w, self.dpi);
+        window.full = full(w);
         window.over = !window.ours && self.desktop_view().is_none();
         self.desk.windows.insert(w, window);
         self.desk.used(w);
@@ -1441,15 +1446,28 @@ impl Screen {
     // Dragging a window
 
     pub fn start_drag(&mut self, w: WindowId) {
+        let is_full = win::is_maximised(w);
+        let mut from = win::bounds(w);
+        let mut was_maximised = is_full;
         if let Some(window) = self.desk.windows.get_mut(&w) {
             window.fresh = None;
+            if let Some(place) = window.full {
+                was_maximised = true;
+                if !is_full {
+                    from = self.area;
+                }
+                if !window.ours {
+                    (window.home, window.asked) = (from, from);
+                    (window.place, window.ours) = (place, true);
+                }
+            }
         }
         self.let_go();
         self.read_places();
         self.drag = Some(Drag {
             window: w,
-            from: win::bounds(w),
-            was_maximised: win::is_maximised(w),
+            from,
+            was_maximised,
             before: (self.desk.layout.clone(), self.desk.camera.clone()),
             rest: None,
             resizing: false,
@@ -1582,8 +1600,10 @@ impl Screen {
             if self.desk.layout.node_of(w).is_some() {
                 self.desk.used(w);
                 self.show(true);
-            } else if is != d.from {
-                self.moved(w, is);
+            } else {
+                if is != d.from {
+                    self.moved(w, is);
+                }
                 self.let_go();
                 self.save_places();
             }
@@ -1776,8 +1796,11 @@ impl Screen {
         }
     }
 
-    /// Maximising a docked window gives it the screen, and doing it again goes back.
-    pub fn maximised(&mut self, w: WindowId) {
+    /// A window moved. Maximising a docked one gives it the screen, and doing it again goes back.
+    pub fn changed(&mut self, w: WindowId) {
+        if let Some(window) = self.desk.windows.get_mut(&w) {
+            window.full = full(w);
+        }
         let recently = |(at, r): (Instant, WindowId)| r == w && at.elapsed().as_millis() < 500;
         let Some(node) = self.desk.layout.node_of(w) else {
             return;
@@ -2029,6 +2052,10 @@ fn with_drop(d: &Drag, spot: Option<Drop>) -> (Layout, Camera) {
         drop_window(&mut layout, &mut camera, d.window, spot);
     }
     (layout, camera)
+}
+
+fn full(w: WindowId) -> Option<Place> {
+    Some(Place::of(w)).filter(|place| place.maximised)
 }
 
 /// What is known about a window, with the title it has now.

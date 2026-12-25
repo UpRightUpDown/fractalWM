@@ -35,7 +35,8 @@ impl Place {
     pub fn of(w: WindowId) -> Self {
         let mut p = empty();
         unsafe { GetWindowPlacement(hwnd(w), &mut p) };
-        let (r, maximised) = (p.rcNormalPosition, win::is_maximised(w));
+        // Asked on its own, the state could already be another than the one this place is from.
+        let (r, maximised) = (p.rcNormalPosition, p.showCmd == SW_SHOWMAXIMIZED as u32);
         if maximised || win::is_minimised(w) {
             return Place {
                 process: win::process(w),

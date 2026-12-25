@@ -386,7 +386,7 @@ impl Manager {
             EVENT_OBJECT_LOCATIONCHANGE => {
                 self.wandered(w);
                 if let Some(i) = self.holding(w) {
-                    self.screens[i].maximised(w);
+                    self.screens[i].changed(w);
                 }
             }
             EVENT_OBJECT_NAMECHANGE => {
