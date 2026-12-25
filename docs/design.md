@@ -20,13 +20,14 @@
 | `scene.rs` | Turns the layout and the camera into places on the screen, and a pointer position into a drop |
 | `paint.rs` | Draws outlines and icon tiles |
 | `saved.rs` | Turns layouts into text and back, and tells which open window is which saved one |
-| `manager.rs` | Keeps the real windows in step with the layout |
+| `screen.rs` | One monitor: keeps the real windows on it in step with its layout |
+| `manager.rs` | Ties the monitors and the virtual desktops together, and saves the layouts |
 | `stage.rs` | The backdrop, the pictures and the outlines |
 | `rescue.rs` | Puts every window back, also after a kill |
 | `keys.rs`, `tray.rs`, `ask.rs` | The shortcuts, the icon by the clock with its menu, and the window that asks for a name |
 | `win.rs`, `events.rs`, `main.rs` | Calls to Windows, the event queue, and the main loop |
 
-The first five know nothing about Windows and have ordinary tests. The rest is tested by `tests/app.rs`.
+The first five know nothing about Windows and have ordinary tests. The rest is tested by `tests/app.rs`. It can't plug in a monitor or make a virtual desktop, so a debug build can be told to pretend, with `mod pretend` in `win.rs`. A release does not have that.
 
 ## Rules that keep windows safe
 
@@ -38,12 +39,20 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **Windows' own snapping is off while fractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds whether it was on, and the second copy turns it back on after a kill.
 - **A saved layout only takes a window that is certainly the same one.** That is the same window of the same running program, or one whose program, class and title all match while nothing else on either side does. A mark for unsaved changes and a count of messages in the title are left out. It has to happen within 30 seconds after the window opened, and never after the user moved it.
 - **A saved file is not trusted.** Other programs of the user can write to it. A layout that makes no sense is left out, and there are limits to the size of the file, the depth and the number of windows. Windows that are missing are hidden in the layout, so they take no space.
+- **A window on a virtual desktop that is not in view stays where it is.** fractalWM only moves it when the user is there, or to put it back at the end.
+- **Windows on an unplugged monitor are let go.** Its layouts are saved under Windows' name for that monitor, and wait until it is back. Only a window that never closed goes back to its place there at any time. For another one, the rules for a saved layout hold.
 - **Signing out does not change the layout.** Apps close one by one then, so fractalWM puts the windows back and stops listening first.
 - **An app may refuse a size.** fractalWM asks twice, then learns the smallest size the app takes.
 
 ## When a window becomes a picture
 
 A window is real when its space is at least 400 by 240, before display scaling, and at least as large as the app says it needs. Three columns fit on a laptop screen that way. Below that it is a live picture. Below 110 by 76 it is a tile in the app's own colour with its icon. A window on its own is always real.
+
+## Monitors and virtual desktops
+
+Each monitor has a backdrop, a camera and a layout of its own for every virtual desktop. A window that is dragged to another monitor is handed over as soon as the pointer gets there, together with its place from before the drag. Pressing Esc brings it back.
+
+Windows does not say which virtual desktop is in view, only which one a window is on. So fractalWM asks a window that is in view. On a desktop without windows nobody can tell, and fractalWM shows nothing there until one opens.
 
 ## Where a drop lands
 

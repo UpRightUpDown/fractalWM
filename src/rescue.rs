@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::time::Duration;
 use std::{env, fs, io};
 
 use fractalwm::layout::{Rect, WindowId};
@@ -37,7 +38,8 @@ impl Place {
             [r.left, r.top, r.right, r.bottom]
         } else {
             // For a window that Windows docked itself, the placement says where it was before that.
-            let (r, (screen, area)) = (win::outer(w), win::screen());
+            let r = win::outer(w);
+            let (screen, area) = win::screen_at(r);
             let (dx, dy) = ((area.x - screen.x) as i32, (area.y - screen.y) as i32);
             [r.left - dx, r.top - dy, r.right - dx, r.bottom - dy]
         };
@@ -56,7 +58,12 @@ impl Place {
         let [left, top, right, bottom] = self.normal;
         if !win::is_visible(w) {
             // Only move it. Its app decides when to show it.
-            let (screen, area) = win::screen();
+            let (screen, area) = win::screen_at(RECT {
+                left,
+                top,
+                right,
+                bottom,
+            });
             let (x, y) = (
                 left + (area.x - screen.x) as i32,
                 top + (area.y - screen.y) as i32,
@@ -168,8 +175,14 @@ pub fn restore(from: Option<u32>) {
 }
 
 pub fn put_back(places: &Places, snapping: bool) {
-    for (&w, place) in places {
-        place.apply(w);
+    let apply = || places.iter().for_each(|(&w, place)| place.apply(w));
+    apply();
+    // An app changes the size of a window that comes to a monitor with another scale. Once it has
+    // arrived, it keeps the size it gets.
+    let monitors = win::monitors();
+    if monitors.windows(2).any(|pair| pair[0].dpi != pair[1].dpi) {
+        std::thread::sleep(Duration::from_millis(200));
+        apply();
     }
     win::set_snapping(snapping);
     let _ = fs::remove_file(file());

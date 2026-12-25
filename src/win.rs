@@ -11,8 +11,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::{
-    DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL,
-    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
@@ -31,10 +32,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::GUID;
 
 /// The shell's own windows, which look like app windows to the other checks.
-const SHELL_CLASSES: [&str; 6] = [
+const SHELL_CLASSES: [&str; 7] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
     "Windows.UI.Core.CoreWindow",
     "XamlExplorerHostIslandWindow",
     "ForegroundStaging",
@@ -66,46 +68,78 @@ pub fn to_rect(r: Rect) -> RECT {
     }
 }
 
-fn primary() -> HMONITOR {
-    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+/// A monitor, as Windows has it now.
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    /// The same after a restart, and when it is plugged in again.
+    pub name: String,
+    pub all: Rect,
+    /// The part the taskbar leaves free.
+    pub area: Rect,
+    /// The display scale, 1.0 at 100%.
+    pub dpi: f64,
 }
 
-/// The main monitor: all of it, and the part the taskbar leaves free.
-pub fn screen() -> (Rect, Rect) {
+pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+        unsafe { (*(out as *mut Vec<HMONITOR>)).push(m) };
+        1
+    }
+    #[cfg(debug_assertions)]
+    if let Some(monitors) = pretend::monitors() {
+        return monitors;
+    }
+    let mut all: Vec<HMONITOR> = Vec::new();
+    unsafe { EnumDisplayMonitors(null_mut(), null(), Some(each), (&raw mut all) as LPARAM) };
+    all.into_iter().filter_map(monitor).collect()
+}
+
+fn monitor(m: HMONITOR) -> Option<Monitor> {
+    unsafe {
+        let mut info: MONITORINFOEXW = zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(m, (&raw mut info).cast()) == 0 {
+            return None;
+        }
+        let mut device: DISPLAY_DEVICEW = zeroed();
+        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+        let flags = EDD_GET_DEVICE_INTERFACE_NAME;
+        let name = info.szDevice.as_ptr();
+        let has_name = EnumDisplayDevicesW(name, 0, &mut device, flags) != 0;
+        let (mut x, mut y) = (96, 96);
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        Some(Monitor {
+            name: if has_name {
+                text(&device.DeviceID)
+            } else {
+                text(&info.szDevice)
+            },
+            all: from_rect(info.monitorInfo.rcMonitor),
+            area: from_rect(info.monitorInfo.rcWork),
+            dpi: x as f64 / 96.0,
+        })
+    }
+}
+
+/// All of the monitor a place is on, or nearest to, and the part the taskbar leaves free there.
+pub fn screen_at(r: RECT) -> (Rect, Rect) {
     unsafe {
         let mut info: MONITORINFO = zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(primary(), &mut info);
+        GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut info);
         (from_rect(info.rcMonitor), from_rect(info.rcWork))
     }
 }
 
-/// A name for the main monitor that stays the same after a restart.
-pub fn monitor() -> String {
-    unsafe {
-        let mut info: MONITORINFOEXW = zeroed();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        GetMonitorInfoW(primary(), (&raw mut info).cast());
-        let mut device: DISPLAY_DEVICEW = zeroed();
-        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
-        let flags = EDD_GET_DEVICE_INTERFACE_NAME;
-        if EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut device, flags) != 0 {
-            return text(&device.DeviceID);
-        }
-        text(&info.szDevice)
-    }
+/// The right edge of the rightmost monitor.
+pub fn far_right() -> f64 {
+    unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN)) as f64 }
 }
 
 /// The text in a buffer that Windows filled, up to the zero at its end.
 fn text(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|&c| c == 0);
     String::from_utf16_lossy(&buffer[..end.unwrap_or(buffer.len())])
-}
-
-pub fn dpi() -> f64 {
-    let (mut x, mut y) = (96, 96);
-    unsafe { GetDpiForMonitor(primary(), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
-    x as f64 / 96.0
 }
 
 /// All of a window, with the invisible borders.
@@ -295,8 +329,8 @@ pub fn is_shell(w: WindowId) -> bool {
 }
 
 /// A video or game that covers the whole monitor, without a title bar.
-pub fn is_fullscreen(w: WindowId) -> bool {
-    let (b, (all, _)) = (bounds(w), screen());
+pub fn is_fullscreen(w: WindowId, all: Rect) -> bool {
+    let b = bounds(w);
     style(w) & WS_CAPTION != WS_CAPTION && b.w >= all.w && b.h >= all.h
 }
 
@@ -310,18 +344,18 @@ pub fn is_cloaked(w: WindowId) -> bool {
 }
 
 /// Some apps park windows past the edge of the screen. Those are on no monitor.
-pub fn is_on_main(w: WindowId) -> bool {
-    unsafe { MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONULL) == primary() }
+fn is_on_a_monitor(w: WindowId) -> bool {
+    unsafe { !MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONULL).is_null() }
 }
 
-/// A normal app window on the main monitor, which fractalWM may arrange.
+/// A normal app window, which fractalWM may arrange.
 pub fn is_app_window(w: WindowId) -> bool {
     is_visible(w)
         && !is_minimised(w)
         && owner(w) == 0
         && ex_style(w) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST) == 0
         && process(w) != unsafe { GetCurrentProcessId() }
-        && is_on_main(w)
+        && is_on_a_monitor(w)
         && !is_cloaked(w)
         && !title(w).is_empty()
         && !is_shell(w)
@@ -438,6 +472,10 @@ impl Desktops {
 
     /// Whether a window is on the desktop the user is looking at. True when Windows can't say.
     pub fn is_current(&self, w: WindowId) -> bool {
+        #[cfg(debug_assertions)]
+        if let Some((is, now)) = pretend::desktop(w) {
+            return is == now;
+        }
         type IsCurrent = unsafe extern "system" fn(*mut c_void, HWND, *mut i32) -> i32;
         if self.0.is_null() {
             return true;
@@ -455,6 +493,10 @@ impl Desktops {
 
     /// The desktop a window is on. None when Windows can't say.
     pub fn id_of(&self, w: WindowId) -> Option<String> {
+        #[cfg(debug_assertions)]
+        if let Some((is, _)) = pretend::desktop(w) {
+            return Some(is);
+        }
         type DesktopOf = unsafe extern "system" fn(*mut c_void, HWND, *mut GUID) -> i32;
         if self.0.is_null() {
             return None;
@@ -481,5 +523,49 @@ impl Desktops {
         ];
         let id = format!("{data1:08x}{data2:04x}{data3:04x}{number:016x}");
         (result >= 0 && !NONE.contains(&id.as_str())).then_some(id)
+    }
+}
+
+/// The tests can't plug in a monitor or make a virtual desktop. In a debug build they can write a
+/// file that says what to pretend. A release does not have this.
+#[cfg(debug_assertions)]
+mod pretend {
+    use super::*;
+
+    /// Lines of words, with the monitors and the number of the desktop that is in view.
+    fn lines() -> Option<Vec<Vec<String>>> {
+        let text = std::fs::read_to_string(std::env::var_os("FRACTALWM_PRETEND")?).ok()?;
+        let words = |l: &str| l.split(' ').map(String::from).collect();
+        Some(text.lines().map(words).collect())
+    }
+
+    pub fn monitors() -> Option<Vec<Monitor>> {
+        let monitor = |l: &Vec<String>| {
+            let [kind, name, numbers @ ..] = l.as_slice() else {
+                return None;
+            };
+            let n: Vec<f64> = numbers.iter().filter_map(|n| n.parse().ok()).collect();
+            let &[x, y, w, h, dpi] = n.as_slice() else {
+                return None;
+            };
+            let (name, all) = (name.clone(), Rect { x, y, w, h });
+            let area = all;
+            (kind == "monitor").then_some(Monitor {
+                name,
+                all,
+                area,
+                dpi,
+            })
+        };
+        let found: Vec<_> = lines()?.iter().filter_map(monitor).collect();
+        (!found.is_empty()).then_some(found)
+    }
+
+    /// The desktop a window says it is on, and the one in view.
+    pub fn desktop(w: WindowId) -> Option<(String, String)> {
+        let lines = lines()?;
+        let now = lines.iter().find(|l| l[0] == "desktop")?.get(1)?.clone();
+        let is = unsafe { GetPropW(hwnd(w), wide("fractalWM.Desktop").as_ptr()) } as usize;
+        (is != 0).then_some((is.to_string(), now))
     }
 }

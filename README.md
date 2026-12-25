@@ -37,6 +37,8 @@ The first time, nothing moves when it starts. After that, the layout you had com
 | Go to a saved view | Ctrl+Alt+1 to 9 for the first nine, or the menu |
 | Resize two neighbours | Drag the gap between them |
 
+Every monitor has its own layout, and so does every virtual desktop. Drag a window to another monitor to dock it there. Shortcuts are for the monitor with the window in use. When you unplug a monitor, its windows float on the ones that are left, and they go back to their places when you plug it in again.
+
 Quit from the menu, and every window goes back to where it was. The same happens if fractalWM is killed, because a second copy of it waits for that.
 
 The layout comes back when you start fractalWM again, also after a restart of the PC. A window that is still open, or opens again, gets its place back if fractalWM is sure which one it was: the same program, with the same title, and no other window like it. Any other window floats. A window has to open while fractalWM runs, or be open when it starts, and it gets its place in the first 30 seconds only, so a window you are already using is never pulled away. A place that nobody comes back to is forgotten after 30 days.
@@ -51,8 +53,7 @@ Windows has its own snapping, at the edges of the screen and with the Windows ke
 
 ## What it does not do yet
 
-- It works on the main monitor only. Windows on other monitors are left alone.
-- A layout belongs to the virtual desktop you made it on. fractalWM steps aside on the others.
+- A window that you show on all virtual desktops loses its place in the layout when you switch, and floats.
 - Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
 
 ## Work on it

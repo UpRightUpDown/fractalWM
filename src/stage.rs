@@ -24,6 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::events::{self, Event};
 use crate::win::{self, from_rect, hwnd, to_rect, wide};
 
+const CLASS: &str = "fractalWM.Backdrop";
+
 /// The pointer to show over the backdrop, one of the `IDC_` constants. Null is the arrow.
 static POINTER: AtomicPtr<u16> = AtomicPtr::new(null_mut());
 
@@ -91,7 +93,7 @@ impl Stage {
     pub fn new(area: Rect) -> Self {
         unsafe {
             let instance = GetModuleHandleW(null());
-            let name = wide("fractalWM.Backdrop");
+            let name = wide(CLASS);
             let class = WNDCLASSW {
                 style: CS_DBLCLKS,
                 lpfnWndProc: Some(on_message),
@@ -371,6 +373,18 @@ impl Stage {
     }
 }
 
+/// For a monitor that is unplugged.
+impl Drop for Stage {
+    fn drop(&mut self) {
+        self.show_pictures(&[]);
+        unsafe {
+            DwmUnregisterThumbnail(self.wallpaper);
+            DestroyWindow(self.marks);
+            DestroyWindow(self.window);
+        }
+    }
+}
+
 pub fn set_pointer(pointer: windows_sys::core::PCWSTR) {
     if POINTER
         .swap(pointer.cast_mut(), Ordering::Relaxed)
@@ -522,6 +536,8 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => events::push(Event::MouseLeave),
             WM_LBUTTONDOWN => events::push(Event::MouseDown),
             WM_LBUTTONUP => events::push(Event::MouseUp),
+            // A drag that goes on over the backdrop of another monitor is not lost.
+            WM_CAPTURECHANGED if win::class(lp) == CLASS => {}
             WM_CAPTURECHANGED => events::push(Event::MouseLost),
             WM_LBUTTONDBLCLK => events::push(Event::DoubleClick),
             WM_KEYDOWN if wp == VK_ESCAPE as usize => {

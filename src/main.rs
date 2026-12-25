@@ -5,6 +5,7 @@ mod events;
 mod keys;
 mod manager;
 mod rescue;
+mod screen;
 mod stage;
 mod tray;
 mod win;
@@ -12,9 +13,10 @@ mod win;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
-use fractalwm::layout::WindowId;
+use fractalwm::layout::{Rect, WindowId};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -36,8 +38,8 @@ const WHEEL: u32 = WM_APP + 2;
 
 /// The hidden window that receives shortcuts, the tray icon and notices from Windows.
 static OWNER: AtomicIsize = AtomicIsize::new(0);
-/// Whether Alt and the wheel should zoom, or be left to the app under the pointer.
-static ZOOMABLE: AtomicBool = AtomicBool::new(false);
+/// Where Alt and the wheel zoom. Elsewhere they are left to the app under the pointer.
+static ZOOMABLE: Mutex<Vec<Rect>> = Mutex::new(Vec::new());
 /// Explorer sends this message when it has restarted.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -124,7 +126,9 @@ fn run(manager: &mut Manager) {
             }
         }
         let wait = manager.tick();
-        ZOOMABLE.store(manager.is_active(), Ordering::Relaxed);
+        if let Ok(mut zoomable) = ZOOMABLE.lock() {
+            *zoomable = manager.zoomable();
+        }
         if !wait.is_zero() && events::is_empty() {
             let wait = u32::try_from(wait.as_millis() + 1).unwrap_or(u32::MAX);
             unsafe { MsgWaitForMultipleObjects(0, null(), 0, wait, QS_ALLINPUT) };
@@ -237,6 +241,11 @@ unsafe extern "system" fn on_window_event(
     }
 }
 
+fn is_zoomable(point: (f64, f64)) -> bool {
+    let areas = ZOOMABLE.lock();
+    areas.is_ok_and(|all| all.iter().any(|r| r.contains(point)))
+}
+
 /// Runs on its own thread, because Windows holds up the mouse until the hook answers.
 fn watch_wheel() {
     unsafe {
@@ -252,9 +261,9 @@ unsafe extern "system" fn on_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         let held = |key: u16| GetAsyncKeyState(key as i32) < 0;
         if code >= 0
             && wp as u32 == WM_MOUSEWHEEL
-            && ZOOMABLE.load(Ordering::Relaxed)
             && held(VK_MENU)
             && !held(VK_CONTROL)
+            && is_zoomable(win::cursor())
         {
             // SAFETY: for this hook and message, `lp` points to an MSLLHOOKSTRUCT.
             let turned = ((*(lp as *const MSLLHOOKSTRUCT)).mouseData >> 16) as i16;

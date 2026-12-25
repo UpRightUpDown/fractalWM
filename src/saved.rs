@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::str::{FromStr, Lines, Split};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use crate::camera::View;
 use crate::layout::{Axis, Layout, NodeId, Shape, Tab, WindowId};
@@ -19,8 +20,8 @@ const MAX_CHILDREN: usize = 200;
 const MAX_VIEWS: usize = 100;
 /// The longest name of a view, in characters.
 pub const MAX_NAME: usize = 60;
-/// Saved windows get numbers from here down, which Windows never uses.
-const FIRST_WAITING: WindowId = -(1 << 40);
+/// Saved windows get numbers from here down, which Windows never uses. No two get the same.
+static NEXT_WAITING: AtomicIsize = AtomicIsize::new(-(1 << 40));
 
 /// What a window looks like from the outside.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -56,6 +57,13 @@ pub struct Board {
     /// The windows in the layout. In a layout that was read, the numbers only stand for a window
     /// that is still to be found.
     pub windows: HashMap<WindowId, Known>,
+}
+
+impl Board {
+    /// The same layout, in which every window is still to be found.
+    pub fn to_find(self) -> Option<Self> {
+        read(&write(&[self])).pop()
+    }
 }
 
 pub fn write(boards: &[Board]) -> String {
@@ -156,7 +164,6 @@ pub fn read(text: &str) -> Vec<Board> {
     if text.len() > MAX_BYTES || lines.next() != Some(FIRST_LINE) {
         return out;
     }
-    let mut next = FIRST_WAITING;
     // After a board that makes no sense, look for where the next one starts.
     while let Some(start) = lines.find(|l| l.starts_with("board\t")) {
         if out.len() == MAX_BOARDS {
@@ -165,7 +172,6 @@ pub fn read(text: &str) -> Vec<Board> {
         let mut ahead = lines.clone();
         let mut reader = Reader {
             lines: &mut ahead,
-            next: &mut next,
             windows: HashMap::new(),
         };
         if let Some(board) = reader.board(start) {
@@ -180,7 +186,6 @@ pub fn read(text: &str) -> Vec<Board> {
 
 struct Reader<'a, 'b> {
     lines: &'a mut Lines<'b>,
-    next: &'a mut WindowId,
     windows: HashMap<WindowId, Known>,
 }
 
@@ -275,8 +280,7 @@ impl Reader<'_, '_> {
                 title: plain(parts.next()?),
             },
         };
-        let window = *self.next;
-        *self.next -= 1;
+        let window = NEXT_WAITING.fetch_sub(1, Ordering::Relaxed);
         self.windows.insert(window, known);
         Some(Tab {
             window,
@@ -297,19 +301,21 @@ fn number<T: FromStr>(parts: &mut Split<char>) -> Option<T> {
     parts.next()?.parse().ok()
 }
 
-/// Which open window is which saved one. Only when there is no doubt: it is the same window, or
-/// its program, class and title all match and nothing else on either side does.
-pub fn pair(waiting: &HashMap<WindowId, Known>, open: &[Known]) -> Vec<(WindowId, WindowId)> {
+/// The saved windows that never closed, with their number then and now.
+pub fn same(waiting: &HashMap<WindowId, Known>, open: &[Known]) -> Vec<(WindowId, WindowId)> {
     let is_same = |a: &Known, b: &Known| {
         (a.window, a.process, a.started) == (b.window, b.process, b.started)
             && a.app.program == b.app.program
     };
-    let mut out: Vec<(WindowId, WindowId)> = Vec::new();
-    for (&id, k) in waiting {
-        if let Some(o) = open.iter().find(|o| is_same(k, o)) {
-            out.push((id, o.window));
-        }
-    }
+    let find = |k: &Known| open.iter().find(|o| is_same(k, o));
+    let found = waiting.iter().filter_map(|(&id, k)| Some((id, find(k)?)));
+    found.map(|(id, o)| (id, o.window)).collect()
+}
+
+/// Which open window is which saved one. Only when there is no doubt: it is the same window, or
+/// its program, class and title all match and nothing else on either side does.
+pub fn pair(waiting: &HashMap<WindowId, Known>, open: &[Known]) -> Vec<(WindowId, WindowId)> {
+    let mut out = same(waiting, open);
     let looks = |k: &Known| {
         let title = lasting(&k.app.title).to_string();
         (k.app.program.clone(), k.app.class.clone(), title)

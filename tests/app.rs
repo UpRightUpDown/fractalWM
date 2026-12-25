@@ -11,7 +11,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
 use windows_sys::Win32::System::Threading::*;
@@ -209,10 +211,17 @@ struct App {
 
 impl App {
     fn start() -> App {
+        App::start_with("")
+    }
+
+    /// Start it with something to pretend, as in `mod pretend` in `win.rs`.
+    fn start_with(pretend: &str) -> App {
         let folder = std::env::temp_dir().join(format!("fractalwm-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         // The copy that watches for a kill inherits this too.
         unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
+        unsafe { std::env::set_var("FRACTALWM_PRETEND", folder.join("pretend.txt")) };
+        std::fs::write(folder.join("pretend.txt"), pretend).unwrap();
         let mut command = wide(&format!("\"{}\"", env!("CARGO_BIN_EXE_fractalwm")));
         let mut desktop = wide(DESKTOP);
         unsafe {
@@ -250,7 +259,8 @@ impl App {
 
     /// Start it once more, with the files it left.
     fn start_again(self) -> App {
-        let app = App::start();
+        let pretend = std::fs::read_to_string(self.folder.join("pretend.txt")).unwrap();
+        let app = App::start_with(&pretend);
         unsafe { CloseHandle(self.process) };
         std::mem::forget(self);
         app
@@ -258,6 +268,10 @@ impl App {
 
     fn file(&self) -> PathBuf {
         self.folder.join("fractalWM").join("windows.txt")
+    }
+
+    fn pretend(&self, what: &str) {
+        std::fs::write(self.folder.join("pretend.txt"), what).unwrap();
     }
 
     fn layouts(&self) -> PathBuf {
@@ -676,5 +690,175 @@ fn a_view_with_a_name_is_there_after_a_restart() {
     app.press(FIRST_VIEW);
     sleep(Duration::from_millis(500));
     assert!(is_half(), "a view that was removed does nothing");
+    app.quit();
+}
+
+#[test]
+fn every_monitor_has_its_own_layout() {
+    let (_one, desktop, [left, top, right, bottom]) = desktop();
+    let (width, height) = ((right - left) / 2, bottom - top);
+    let middle = left + width;
+    let one = format!("monitor One {left} {top} {width} {height} 1\n");
+    let both = format!("{one}monitor Two {middle} {top} {width} {height} 1.25\n");
+    let windows = open_windows(
+        desktop,
+        vec![
+            [left + 90, 150, left + 700, 700],
+            [middle + 90, 200, middle + 700, 720],
+        ],
+    );
+    let [a, b] = windows[..] else {
+        panic!("two windows")
+    };
+    let before = [a.edges(), b.edges()];
+    let is_back = || is_near(a.edges(), before[0]) && is_near(b.edges(), before[1]);
+    let half = width / 2;
+
+    let app = App::start_with(&both);
+    a.drag_to_the_left_edge();
+    wait_until("it to dock on the first monitor", || {
+        a.edges()[0] - left < 30 && (a.edges()[2] - left - half).abs() < 30
+    });
+    // The pointer is on the first monitor, so that is where this drag goes. Esc calls it off.
+    b.hold_at_the_left_edge();
+    wait_until("the first to make room", || a.edges()[0] - left > 60);
+    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(b.h(), null_mut(), middle + 90, 200, 0, 0, flags) };
+    b.tell(EVENT_SYSTEM_MOVESIZEEND);
+    wait_until("the first to take the room back", || {
+        a.edges()[0] - left < 30 && is_near(b.edges(), before[1])
+    });
+    b.drag_to_the_left_edge();
+    wait_until("the other to come over and dock there", || {
+        b.edges()[0] - left < 30 && b.edges()[2] < middle && a.edges()[0] - left > 60
+    });
+    app.quit();
+    wait_until("each to be back on its own monitor", is_back);
+
+    // A saved layout can want a window that is on another monitor now.
+    let saved = std::fs::read_to_string(app.layouts()).unwrap();
+    std::fs::write(app.layouts(), saved.replace("\tOne\t", "\tTwo\t")).unwrap();
+    let app = app.start_again();
+    let on_two = || {
+        let ([l, .., b0], [al, _, ar, _]) = (b.edges(), a.edges());
+        l >= middle && l - middle < 30 && bottom - b0 < 30 && al - middle > 60 && ar < right
+    };
+    wait_until("both to dock on the second monitor", on_two);
+    let fills_two = |bottom: i32| {
+        let mut all = windows.iter();
+        all.any(|w| is_near(w.edges(), [middle, top, right, bottom]))
+    };
+    app.press(FOCUSED);
+    wait_until("one to fill the second monitor only", || fills_two(bottom));
+    app.press(EVERYTHING);
+    wait_until("both to be back in view", on_two);
+
+    // Unplugged, its windows float on the one that is left. Its layout comes back with it.
+    let changed = || unsafe { PostMessageW(find("fractalWM.Owner").h(), WM_DISPLAYCHANGE, 0, 0) };
+    app.pretend(&one);
+    changed();
+    wait_until("both to float", is_back);
+    sleep(Duration::from_millis(600));
+    app.pretend(&both);
+    changed();
+    wait_until("both to dock on it again", on_two);
+
+    // Another size.
+    app.press(FOCUSED);
+    wait_until("one to fill it once more", || fills_two(bottom));
+    app.pretend(&both.replace(
+        &format!(" {height} 1.25"),
+        &format!(" {} 1.25", height - 200),
+    ));
+    changed();
+    wait_until("it to be lower", || fills_two(bottom - 200));
+    app.quit();
+    wait_until("each to be back once more", is_back);
+}
+
+fn cloak(w: Win, on: bool) {
+    let on = on as i32;
+    unsafe { DwmSetWindowAttribute(w.h(), DWMWA_CLOAK as u32, (&raw const on).cast(), 4) };
+}
+
+#[test]
+fn every_virtual_desktop_has_its_own_layout() {
+    let (_one, desktop, [left, _, right, _]) = desktop();
+    let windows = open_windows(
+        desktop,
+        vec![
+            [200, 150, 1000, 700],
+            [300, 200, 1050, 720],
+            [400, 100, 1000, 600],
+        ],
+    );
+    let [a, b, c] = windows[..] else {
+        panic!("three windows")
+    };
+    let all = || windows.iter().map(|w| w.edges()).collect::<Vec<_>>();
+    let before = all();
+    let name = wide("fractalWM.Desktop");
+    let put = |w: Win, on: usize| unsafe { SetPropW(w.h(), name.as_ptr(), on as HANDLE) };
+    for (w, on) in [(a, 1), (b, 1), (c, 2)] {
+        put(w, on);
+    }
+    cloak(c, true);
+    let is_docked = |w: Win| w.edges()[0] - left < 30 && w.edges()[2] < right - 60;
+    let is_shown = || unsafe { IsWindowVisible(backdrop().h()) != 0 };
+    let app = App::start_with("desktop 1");
+    let go = |app: &App, to: usize, here: &[Win]| {
+        app.pretend(&format!("desktop {to}"));
+        for w in windows.iter() {
+            cloak(*w, !here.contains(w));
+        }
+    };
+
+    a.drag_to_the_left_edge();
+    wait_until("the first to dock", || is_docked(a) && is_shown());
+    let docked = a.edges();
+    go(&app, 2, &[c]);
+    wait_until("the other desktop to be bare", || !is_shown());
+    c.drag_to_the_left_edge();
+    wait_until("another to dock there", || is_docked(c) && is_shown());
+    assert_eq!(
+        a.edges(),
+        docked,
+        "nothing moves on a desktop that is not in view"
+    );
+    // One that has no windows at all.
+    go(&app, 3, &[]);
+    wait_until("an empty desktop to be bare", || !is_shown());
+    go(&app, 1, &[a, b]);
+    wait_until("the first layout", || is_docked(a) && is_shown());
+    // Sent to the other desktop, a window leaves its place there.
+    put(a, 2);
+    cloak(a, true);
+    wait_until("the backdrop to go with it", || !is_shown());
+    go(&app, 2, &[a, c]);
+    wait_until("the second layout", || is_docked(c) && is_shown());
+    a.drag_to_the_left_edge();
+    wait_until("both to be docked there", || {
+        is_docked(a) && c.edges()[0] - left > 60
+    });
+    go(&app, 1, &[b]);
+    wait_until("the first to be bare", || !is_shown());
+    b.drag_to_the_left_edge();
+    wait_until("the last one to dock", || is_docked(b));
+    app.quit();
+    wait_until("all of them to be back", || {
+        all()
+            .iter()
+            .zip(&before)
+            .all(|(is, was)| is_near(*is, *was))
+    });
+
+    // Both layouts come back, each when its desktop is in view.
+    let app = app.start_again();
+    wait_until("the last one to be back", || is_docked(b));
+    assert!(is_near(c.edges(), before[2]));
+    go(&app, 2, &[a, c]);
+    wait_until("the others to be back", || {
+        is_docked(a) && c.edges()[0] - left > 60
+    });
     app.quit();
 }
