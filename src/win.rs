@@ -25,6 +25,7 @@ use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -438,6 +439,11 @@ pub fn smallest(w: WindowId) -> (f64, f64) {
         );
         (info.ptMinTrackSize.x as f64, info.ptMinTrackSize.y as f64)
     }
+}
+
+/// Now, on the clock that Windows uses for its events.
+pub fn tick() -> u32 {
+    unsafe { GetTickCount() }
 }
 
 /// Whether the user holds the button that drags right now. Windows tells about the real buttons

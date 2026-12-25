@@ -268,12 +268,12 @@ unsafe extern "system" fn on_window_event(
     object: i32,
     child: i32,
     _: u32,
-    _: u32,
+    time: u32,
 ) {
     // Only whole top-level windows. A destroyed one can no longer say what it was.
     let is_whole = object == OBJID_WINDOW && child == 0 && !w.is_null();
     if is_whole && (event == EVENT_OBJECT_DESTROY || unsafe { GetAncestor(w, GA_ROOT) } == w) {
-        events::push(Event::Window(event, w as WindowId));
+        events::push(Event::Window(event, w as WindowId, time));
     }
 }
 

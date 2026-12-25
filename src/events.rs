@@ -35,8 +35,8 @@ pub enum Event {
     Command(Command),
     /// Alt and the mouse wheel. True zooms in.
     Wheel(bool),
-    /// One of the `EVENT_` constants, about a window.
-    Window(u32, WindowId),
+    /// One of the `EVENT_` constants, about a window, and the tick at which it happened.
+    Window(u32, WindowId, u32),
     MouseMove,
     MouseLeave,
     MouseDown,

@@ -290,7 +290,7 @@ impl Manager {
                     self.pointed().wheel(zoom_in);
                 }
             }
-            Event::Window(kind, w) => self.window_event(kind, w),
+            Event::Window(kind, w, time) => self.window_event(kind, w, time),
             Event::ScreenChanged => self.monitors_changed(),
             Event::Setting(what) => self.setting_changed(what),
             Event::Save => self.save_layouts(),
@@ -381,7 +381,7 @@ impl Manager {
         }
     }
 
-    fn window_event(&mut self, kind: u32, w: WindowId) {
+    fn window_event(&mut self, kind: u32, w: WindowId, time: u32) {
         if self.screens.iter().any(|s| s.stage.owns(w)) {
             return;
         }
@@ -401,7 +401,7 @@ impl Manager {
                 let is_dragging = self.dragging().is_some();
                 self.screens[i].activated(w, is_dragging);
             }
-            EVENT_SYSTEM_MOVESIZESTART => self.start_drag(w),
+            EVENT_SYSTEM_MOVESIZESTART => self.start_drag(w, time),
             EVENT_SYSTEM_MOVESIZEEND => self.end_drag(w),
             EVENT_SYSTEM_MINIMIZESTART => {
                 if let Some(i) = self.holding(w) {
@@ -541,11 +541,11 @@ impl Manager {
 
     // Dragging
 
-    fn start_drag(&mut self, w: WindowId) {
+    fn start_drag(&mut self, w: WindowId, time: u32) {
         self.add(w);
         self.wandered(w);
         if let Some(i) = self.holding(w) {
-            self.screens[i].start_drag(w);
+            self.screens[i].start_drag(w, time);
         } else if !self.told_locked && win::is_visible(w) && win::is_locked(w) {
             self.told_locked = true;
             let text = "Windows does not let fractalWM move it, so it stays floating.";

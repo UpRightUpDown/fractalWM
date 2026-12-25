@@ -732,8 +732,12 @@ fn windows_come_back_in_the_state_they_were_in() {
     wait_until("it to be maximised after floating", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
     sleep(Duration::from_millis(500));
-    // fractalWM can be late, and then the window is small already when it hears of the drag.
-    app.hold_up(pull);
+    // fractalWM can be late, and then the window is small already when it hears of the drag, or
+    // even of a change before that.
+    app.hold_up(|| {
+        a.tell(EVENT_OBJECT_LOCATIONCHANGE);
+        pull();
+    });
     let_go();
     app.pick(FLOAT_ALL);
     wait_until("it to be maximised after a late drag", is_maximised);

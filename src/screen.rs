@@ -55,6 +55,8 @@ pub struct Window {
     /// Its place while it is maximised, noted when Windows told. Windows makes such a window small
     /// as soon as the user drags it, so once we hear of the drag it can be too late to ask.
     full: Option<Place>,
+    /// What that was, and the tick at which it was seen to be over.
+    lost: Option<(u32, Place)>,
     /// It floats over a view without the Desktop, because the user opened or put it there. It
     /// stays until the camera moves.
     over: bool,
@@ -649,6 +651,7 @@ impl Screen {
             place: Place::of(w),
             ours: false,
             full: full(w),
+            lost: None,
             over: self.desktop_view().is_none(),
             min: smallest(w, resizable, self.dpi),
             resizable,
@@ -668,7 +671,7 @@ impl Screen {
     /// Take over a window from another monitor, or from another virtual desktop.
     pub fn adopt(&mut self, w: WindowId, mut window: Window) {
         window.fit_to(w, self.dpi);
-        window.full = full(w);
+        window.look(w);
         window.over = !window.ours && self.desktop_view().is_none();
         self.desk.windows.insert(w, window);
         self.desk.used(w);
@@ -1472,13 +1475,17 @@ impl Screen {
 
     // Dragging a window
 
-    pub fn start_drag(&mut self, w: WindowId) {
+    pub fn start_drag(&mut self, w: WindowId, time: u32) {
         let is_full = win::is_maximised(w);
         let mut from = win::bounds(w);
         let mut was_maximised = is_full;
         if let Some(window) = self.desk.windows.get_mut(&w) {
             window.fresh = None;
-            if let Some(place) = window.full {
+            // Windows makes it small at once, and that may have been seen before this.
+            let lost = window
+                .lost
+                .filter(|(at, _)| at.wrapping_sub(time) as i32 >= 0);
+            if let Some(place) = window.full.or(lost.map(|(_, place)| place)) {
                 was_maximised = true;
                 if !is_full {
                     from = self.area;
@@ -1848,7 +1855,7 @@ impl Screen {
     /// A window moved. Maximising a docked one gives it the screen, and doing it again goes back.
     pub fn changed(&mut self, w: WindowId) {
         if let Some(window) = self.desk.windows.get_mut(&w) {
-            window.full = full(w);
+            window.look(w);
         }
         let recently = |(at, r): (Instant, WindowId)| r == w && at.elapsed().as_millis() < 500;
         let Some(node) = self.desk.layout.node_of(w) else {
@@ -2060,6 +2067,16 @@ impl Screen {
 }
 
 impl Window {
+    /// See whether it is maximised now.
+    fn look(&mut self, w: WindowId) {
+        let is = full(w);
+        if let Some(was) = std::mem::replace(&mut self.full, is)
+            && is.is_none()
+        {
+            self.lost = Some((win::tick(), was));
+        }
+    }
+
     /// Forget what depends on the monitor the window was on.
     fn fit_to(&mut self, w: WindowId, dpi: f64) {
         self.min = smallest(w, self.resizable, dpi);
