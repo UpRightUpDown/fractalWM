@@ -88,3 +88,12 @@ fn an_icon_colour_ignores_the_clear_parts() {
         "an icon with nothing in it gets a plain colour"
     );
 }
+
+#[test]
+fn a_mask_colours_only_what_it_covers() {
+    let mut c = Canvas::new(4, 2);
+    c.mask(&[255, 0, 128, 255], 2, (3.0, 0.0), 0x204060);
+    assert_eq!(at(&c, 3, 0), 0xff204060);
+    assert_eq!(at(&c, 3, 1) >> 24, 128);
+    assert_eq!(at(&c, 2, 0), 0);
+}

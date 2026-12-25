@@ -3,12 +3,24 @@
 use crate::camera::Camera;
 use crate::layout::{Gap, Layout, NodeId, Rect, Side, WindowId};
 
-/// A window smaller than this, before display scaling, is only recognisable as an icon.
+/// Between windows, and around them. Sizes here are before display scaling.
+pub const GAP: f64 = 8.0;
+
+/// A window smaller than this is only recognisable as an icon.
 const ICON_BELOW: (f64, f64) = (110.0, 76.0);
 /// How near the edge of the screen, or the rim of the Desktop, a drop docks along it.
 const RIM: f64 = 24.0;
 /// The outer part of a window where a drop docks beside it.
 const EDGE_PART: f64 = 0.28;
+/// From here inwards a drop shares the place as a tab. Between the two the window goes back, so
+/// that neither happens by accident.
+const TAB_PART: f64 = 0.34;
+/// The height of a row of tabs, and the space between it and the window below it.
+const STRIP: (f64, f64) = (30.0, 4.0);
+/// In a place smaller than this there is no room for a row of tabs.
+const STRIP_FROM: (f64, f64) = (240.0, 160.0);
+/// The widest a tab gets.
+const TAB: f64 = 220.0;
 
 pub struct Scene {
     pub area: Rect,
@@ -16,7 +28,10 @@ pub struct Scene {
     /// with places outside `area`, so that they can be animated in and out.
     pub leaves: Vec<(NodeId, Rect)>,
     pub gaps: Vec<Gap>,
-    gap: f64,
+    /// The rows of tabs, along the top of the leaves that have more than one.
+    pub strips: Vec<(NodeId, Rect)>,
+    /// The display scale, 1.0 at 100%.
+    dpi: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,12 +50,15 @@ pub enum Drop {
     /// Along a whole edge of what the camera shows.
     Edge(Side),
     Beside(NodeId, Side),
+    /// As a tab, in a place that has a window already.
+    Tab(NodeId),
     Float,
 }
 
 impl Scene {
     /// Lay out the tree so that `at` fills `area`.
-    pub fn new(layout: &Layout, at: NodeId, area: Rect, gap: f64) -> Self {
+    pub fn new(layout: &Layout, at: NodeId, area: Rect, dpi: f64) -> Self {
+        let gap = GAP * dpi;
         let unit = Rect {
             x: 0.0,
             y: 0.0,
@@ -61,26 +79,60 @@ impl Scene {
         };
         let mut leaves = layout.leaves(whole);
         leaves.iter_mut().for_each(|(_, r)| *r = r.inset(gap / 2.0));
+        let has_strip = |(id, r): &&(NodeId, Rect)| {
+            layout.tabs(*id).len() > 1 && r.w >= STRIP_FROM.0 * dpi && r.h >= STRIP_FROM.1 * dpi
+        };
+        let strip = |&(id, r): &(NodeId, Rect)| {
+            let h = STRIP.0 * dpi;
+            (id, Rect { h, ..r })
+        };
         Scene {
             area,
+            strips: leaves.iter().filter(has_strip).map(strip).collect(),
             leaves,
             gaps: layout.gaps(whole),
-            gap,
+            dpi,
         }
     }
 
+    /// The place of a leaf, and the part of it that is for the window.
+    pub fn place(&self, id: NodeId) -> Option<(Rect, Rect)> {
+        let (_, r) = *self.leaves.iter().find(|(leaf, _)| *leaf == id)?;
+        let top = (STRIP.0 + STRIP.1) * self.dpi;
+        let below = Rect {
+            y: r.y + top,
+            h: r.h - top,
+            ..r
+        };
+        let has_strip = self.strips.iter().any(|(leaf, _)| *leaf == id);
+        Some((r, if has_strip { below } else { r }))
+    }
+
+    /// Every tab that shows, in a strip that does.
+    pub fn tabs(&self, layout: &Layout) -> Vec<(WindowId, Rect)> {
+        let mut out = Vec::new();
+        for (id, strip) in &self.strips {
+            let windows = layout.tabs(*id);
+            let w = (strip.w / windows.len() as f64).min(TAB * self.dpi);
+            for (i, window) in windows.into_iter().enumerate() {
+                let x = strip.x + i as f64 * w;
+                out.push((window, Rect { x, w, ..*strip }));
+            }
+        }
+        out
+    }
+
     /// Where a window dropped at `point` lands. None when it should go back where it was.
-    /// `dpi` is the display scale, 1.0 at 100%.
-    pub fn drop_at(&self, layout: &Layout, point: (f64, f64), dpi: f64) -> Option<Drop> {
+    pub fn drop_at(&self, layout: &Layout, point: (f64, f64)) -> Option<Drop> {
         if !self.area.contains(point) {
             return None;
         }
-        let rim = RIM * dpi;
+        let rim = RIM * self.dpi;
         let (side, distance) = nearest_side(self.area, point);
         if distance < rim {
             return Some(Drop::Edge(side));
         }
-        let reach = |r: &Rect| r.inset(-self.gap / 2.0);
+        let reach = |r: &Rect| r.inset(-GAP * self.dpi / 2.0);
         let &(id, r) = self.leaves.iter().find(|(_, r)| reach(r).contains(point))?;
         if id == layout.desktop() {
             let (side, distance) = nearest_side(r, point);
@@ -90,6 +142,9 @@ impl Scene {
                 Drop::Float
             });
         }
+        if self.strips.iter().any(|(_, r)| r.contains(point)) {
+            return Some(Drop::Tab(id));
+        }
         // Compare distances as parts of the window, so wide and tall windows feel the same.
         let unit = Rect {
             x: 0.0,
@@ -98,7 +153,11 @@ impl Scene {
             h: 1.0,
         };
         let (side, part) = nearest_side(unit, ((point.0 - r.x) / r.w, (point.1 - r.y) / r.h));
-        (part < EDGE_PART).then_some(Drop::Beside(id, side))
+        match part {
+            p if p < EDGE_PART => Some(Drop::Beside(id, side)),
+            p if p >= TAB_PART => Some(Drop::Tab(id)),
+            _ => None,
+        }
     }
 }
 
@@ -117,6 +176,7 @@ pub fn drop_window(layout: &mut Layout, camera: &mut Camera, window: WindowId, s
             camera.follow(&before, layout);
             camera.widen(group);
         }
+        Drop::Tab(node) => layout.add_tab(window, node),
         Drop::Float => {}
     }
 }

@@ -5,6 +5,7 @@
 - **Layout**: the tree of docked windows.
 - **Split**: a row or a column in the layout. Its children can be windows or other splits.
 - **Desktop**: the one leaf that is always there. Windows that are not docked float on it.
+- **Tabs**: windows that share one place in the layout. One of them is in front.
 - **Camera**: which part of the layout fills the screen now.
 - **Backdrop**: the window that fractalWM puts between the windows in use and the rest.
 - **Picture**: a live, shrunken view of a window, drawn on the backdrop.
@@ -42,6 +43,14 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 
 A window is real when its space is at least 400 by 240, before display scaling, and at least as large as the app says it needs. Three columns fit on a laptop screen that way. Below that it is a live picture. Below 110 by 76 it is a tile in the app's own colour with its icon. A window on its own is always real.
 
+## Where a drop lands
+
+Within 24 px of the edge of the screen, a window docks along that edge. The outer 28% of a docked window docks beside it. From 34% inwards it becomes a tab. In between it goes back, so that a small slip does not turn one into the other.
+
+## Tabs
+
+The tabs in the back lie below the backdrop, already at their size, so switching is instant. The row of tabs shows in a place of at least 240 by 160. In a smaller one, only the window in front shows, as a picture or an icon.
+
 ## Look
 
 fractalWM should feel like part of Windows, so it brings no colours or typeface of its own.
@@ -52,10 +61,12 @@ fractalWM should feel like part of Windows, so it brings no colours or typeface 
 | Accent, for the drop slot and the outline of the picture under the pointer | The user's Windows accent colour |
 | Drop slot | Accent at 25%, with a 2 px outline |
 | Picture outline | Accent, 3 px |
+| Row of tabs | 30 px high, 4 px above the window, tabs up to 220 px wide |
+| Row of tabs, light and dark | `#e8e8e8` and `#202020`, the tab in front `#ffffff` and `#3a3a3a` |
 | Gap between windows | 8 px |
 | Corners | 8 px, the same as Windows 11 |
 | Motion | 240 ms, slowing down at the end |
-| Text | Windows' own menus, notices and message boxes |
+| Text | Windows' own menus, notices and message boxes. Tabs use the font of the menus |
 
 Pixels here are before display scaling.
 
@@ -66,4 +77,5 @@ Pixels here are before display scaling.
 | The windows | Shortcuts, in the menu |
 | Pictures of windows that don't fit | Float all windows, in the menu |
 | The icon by the clock | |
+| A row of tabs, only where windows share a place | |
 | The drop slot, only while dragging | |

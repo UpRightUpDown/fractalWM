@@ -55,6 +55,18 @@ impl Canvas {
         }
     }
 
+    /// Draw something in one colour. `cover` has the opacity of each pixel, in rows of `w`.
+    pub fn mask(&mut self, cover: &[u8], w: usize, (left, top): (f64, f64), colour: u32) {
+        let (left, top) = (left.round() as isize, top.round() as isize);
+        for (i, &opacity) in cover.iter().enumerate().filter(|(_, o)| **o > 0) {
+            let (x, y) = (left + (i % w) as isize, top + (i / w) as isize);
+            if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+                let under = &mut self.pixels[y as usize * self.w + x as usize];
+                *under = blend(*under, premultiply(colour, opacity as f64 / 255.0));
+            }
+        }
+    }
+
     /// `cover` turns the distance from the shape's edge, negative inside, into an opacity.
     fn shape(&mut self, r: Rect, radius: f64, cover: impl Fn(f64) -> f64, colour: u32) {
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);

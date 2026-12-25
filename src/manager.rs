@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use fractalwm::camera::Camera;
 use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, Tab, WindowId};
 use fractalwm::saved::{self, Board, Known};
-use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place};
+use fractalwm::scene::{Drop, Fit, GAP, Scene, drop_window, fit, float_home, float_place};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -17,7 +17,6 @@ use crate::stage::{Icon, Mark, Stage, set_pointer};
 use crate::tray::Tray;
 use crate::win;
 
-const GAP: f64 = 8.0;
 /// Below this a window is hard to work in, so it becomes a picture even if the app allows less.
 /// Three columns on a laptop screen, 1280 wide after scaling, still fit.
 const USABLE: (f64, f64) = (400.0, 240.0);
@@ -62,6 +61,8 @@ struct Window {
     /// Where it is drawn right now, as itself or as a picture.
     now: Rect,
     icon: Option<Icon>,
+    /// For its tab.
+    small: Option<Icon>,
     /// The place it was last given.
     asked: Rect,
     /// How often in a row it did not take that place.
@@ -77,6 +78,16 @@ struct Target {
     how: How,
     /// Where the real window goes, and whether to resize it. None leaves it alone.
     real: Option<(Rect, bool)>,
+    /// It is a tab behind another one.
+    back: bool,
+}
+
+/// What the pointer can be on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// Of a window that is not in use, or its icon.
+    Picture(WindowId),
+    Tab(WindowId),
 }
 
 struct Motion {
@@ -123,15 +134,17 @@ pub struct Manager {
     others: Vec<Board>,
     saved_layouts: String,
     save_at: Option<Instant>,
+    /// When to draw the tabs again, after a title changed.
+    redraw: Option<Instant>,
     check_waiting: Option<Instant>,
     /// Most recently used first.
     recent: Vec<WindowId>,
     motion: Option<Motion>,
     drag: Option<Drag>,
     gap_drag: Option<GapDrag>,
-    hover: Option<WindowId>,
-    /// The picture under the pointer when the button went down, and where that was.
-    pressed: Option<(WindowId, (f64, f64))>,
+    hover: Option<Part>,
+    /// What was under the pointer when the button went down, and where that was.
+    pressed: Option<(Part, (f64, f64))>,
     desktops: win::Desktops,
     /// The user is on another virtual desktop.
     suspended: bool,
@@ -167,6 +180,7 @@ impl Manager {
             others: Vec::new(),
             saved_layouts: String::new(),
             save_at: None,
+            redraw: None,
             check_waiting: None,
             recent: Vec::new(),
             motion: None,
@@ -252,6 +266,9 @@ impl Manager {
                 self.save_layouts();
             }
         }
+        if self.redraw.take_if(|at| due(*at)).is_some() && self.stage.is_visible() {
+            self.draw_marks(false);
+        }
         if self.check_sizes.take_if(|at| due(*at)).is_some() {
             self.look_at_sizes();
         }
@@ -260,6 +277,7 @@ impl Manager {
         }
         [
             self.reveal.map(|(at, _)| at),
+            self.redraw,
             self.check_sizes,
             self.check_desktops,
             self.check_waiting.filter(|_| self.gap_drag.is_none()),
@@ -380,6 +398,15 @@ impl Manager {
                 let focused = self.focused_leaf();
                 self.look(|c, l| c.toggle(focused, l));
             }
+            Command::Tab(next) => {
+                let leaf = self.focused_leaf();
+                let tabs = self.layout.tabs(leaf);
+                let front = self.layout.window_of(leaf);
+                if let Some(i) = tabs.iter().position(|&w| Some(w) == front) {
+                    let by = if next { 1 } else { tabs.len() - 1 };
+                    self.select(tabs[(i + by) % tabs.len()]);
+                }
+            }
         }
     }
 
@@ -414,6 +441,8 @@ impl Manager {
         // Windows sends this for every kind of setting, most of which don't matter here.
         let (_, area) = win::screen();
         if (area, win::dpi()) == (self.area, self.dpi) {
+            // It may be the change between light and dark.
+            self.redraw = Some(Instant::now());
             return;
         }
         self.dpi = win::dpi();
@@ -422,7 +451,7 @@ impl Manager {
             window.home = float_place(window.home, before, area).0;
             window.min = smallest(w, window.resizable, self.dpi);
             window.refused = 0;
-            window.icon = None;
+            (window.icon, window.small) = (None, None);
         }
         self.motion = None;
         self.stage.set_area(area);
@@ -483,6 +512,7 @@ impl Manager {
             how: How::Real,
             now: bounds,
             icon: None,
+            small: None,
             asked: bounds,
             refused: 0,
             known: win::known(w),
@@ -497,7 +527,11 @@ impl Manager {
     fn renamed(&mut self, w: WindowId) {
         self.add(w);
         self.expect();
-        if self.layout.node_of(w).is_some() {
+        if let Some(leaf) = self.layout.node_of(w) {
+            if self.layout.tabs(leaf).len() > 1 {
+                let soon = Instant::now() + Duration::from_millis(100);
+                self.redraw.get_or_insert(soon);
+            }
             // The title is in the saved layout. Some apps change it all the time.
             let soon = Instant::now() + Duration::from_secs(10);
             self.save_at.get_or_insert(soon);
@@ -596,10 +630,17 @@ impl Manager {
             return;
         }
         self.used(w);
+        let is_back = |node| self.layout.window_of(node) != Some(w);
+        if self.layout.node_of(w).is_some_and(is_back) {
+            self.select(w);
+        }
         let to = match self.layout.node_of(w) {
             Some(node) => {
                 let path = self.layout.path(node);
-                path.into_iter()
+                // A tab that was in the back may be usable right here.
+                let here = Some(self.camera.at()).filter(|at| path.contains(at));
+                here.into_iter()
+                    .chain(path)
                     .find(|&at| self.is_usable(node, at))
                     .unwrap_or(node)
             }
@@ -608,13 +649,17 @@ impl Manager {
         self.look(|c, _| c.go(to));
     }
 
+    /// Bring a tab to the front of the ones it shares a place with.
+    fn select(&mut self, w: WindowId) {
+        self.used(w);
+        self.layout.bring(w);
+        self.refocus = true;
+        self.show(true);
+    }
+
     fn is_usable(&self, node: NodeId, at: NodeId) -> bool {
-        let scene = Scene::new(&self.layout, at, self.area, GAP * self.dpi);
-        let place = scene
-            .leaves
-            .iter()
-            .find(|(id, _)| *id == node)
-            .map(|(_, r)| *r);
+        let scene = Scene::new(&self.layout, at, self.area, self.dpi);
+        let place = scene.place(node).map(|(_, r)| r);
         let window = self
             .layout
             .window_of(node)
@@ -664,7 +709,7 @@ impl Manager {
     // Showing
 
     fn scene(&self) -> Scene {
-        Scene::new(&self.layout, self.camera.at(), self.area, GAP * self.dpi)
+        Scene::new(&self.layout, self.camera.at(), self.area, self.dpi)
     }
 
     /// The window being moved or resized by the user. Nothing else moves it.
@@ -699,13 +744,7 @@ impl Manager {
 
     fn targets(&self) -> Vec<Target> {
         let scene = self.scene();
-        let place = |id| {
-            scene
-                .leaves
-                .iter()
-                .find(|(leaf, _)| *leaf == id)
-                .map(|(_, r)| *r)
-        };
+        let place = |id| scene.place(id).map(|(_, r)| r);
         let pane = place(self.layout.desktop()).unwrap_or(self.area);
         let held = self.held();
         let mut out = Vec::new();
@@ -715,8 +754,16 @@ impl Manager {
             }
             let target = match self.layout.node_of(w) {
                 Some(node) => match place(node) {
-                    Some(r) => self.docked(w, window, node, r),
-                    None => continue,
+                    Some(r) if self.layout.tabs(node).contains(&w) => {
+                        let mut target = self.docked(w, window, node, r);
+                        // It gets its size as well, so that it is ready when its tab is picked.
+                        target.back = self.layout.window_of(node) != Some(w);
+                        if target.back && target.how != How::Away {
+                            target.how = How::Covered;
+                        }
+                        target
+                    }
+                    _ => continue,
                 },
                 None if win::is_cloaked(w) || win::is_minimised(w) => continue,
                 None => self.floating(w, window, pane),
@@ -737,6 +784,7 @@ impl Manager {
                 to: r,
                 how: How::Away,
                 real: Some((past, false)),
+                back: false,
             };
         }
         if !r.intersects(&self.area) {
@@ -745,6 +793,7 @@ impl Manager {
                 to: r,
                 how: How::Covered,
                 real: None,
+                back: false,
             };
         }
         let fits = if node == self.layout.sole(self.camera.at()) {
@@ -761,6 +810,7 @@ impl Manager {
                     to: r,
                     how: How::Icon,
                     real: None,
+                    back: false,
                 };
             }
         };
@@ -781,6 +831,7 @@ impl Manager {
             to,
             how,
             real: Some((real, w.resizable)),
+            back: false,
         }
     }
 
@@ -791,6 +842,7 @@ impl Manager {
                 to: w.now,
                 how: How::Real,
                 real: None,
+                back: false,
             };
         }
         let pane = if self.is_bare() { self.area } else { pane };
@@ -801,6 +853,7 @@ impl Manager {
                 to,
                 how: How::Covered,
                 real: None,
+                back: false,
             };
         }
         if scale == 1.0 {
@@ -810,6 +863,7 @@ impl Manager {
                 to,
                 how: How::Real,
                 real,
+                back: false,
             };
         }
         let how = if fit(to, (f64::MAX, f64::MAX), self.dpi) == Fit::Icon {
@@ -824,6 +878,7 @@ impl Manager {
             to,
             how,
             real,
+            back: false,
         }
     }
 
@@ -853,6 +908,15 @@ impl Manager {
                 w.ours = true;
             }
         }
+        for t in targets.iter().filter(|t| t.back) {
+            if let Some(w) = self.windows.get_mut(&t.window)
+                && !is_seen(w.how)
+            {
+                w.now = t.to;
+            }
+        }
+        let is_moving = |t: &Target| !is_near(self.windows[&t.window].now, t.to);
+        let animate = animate && targets.iter().any(is_moving);
         // Before anything moves, because fractalWM can be killed at any point after this.
         self.save_places();
         if animate {
@@ -878,7 +942,7 @@ impl Manager {
                     w.now = t.to;
                 }
                 if t.how == How::Icon && w.icon.is_none() {
-                    w.icon = Some(Icon::of(t.window, self.dpi));
+                    w.icon = Some(Icon::of(t.window, 32.0 * self.dpi));
                 }
             }
         }
@@ -893,12 +957,15 @@ impl Manager {
     fn start_motion(&mut self, targets: &[Target]) {
         let stack = win::stack();
         let depth = |w| stack.iter().position(|&s| s == w);
-        let mut moves: Vec<_> = targets
+        // A tab that goes to the back is still seen, under the one that takes its place.
+        let mut seen: Vec<_> = targets.iter().collect();
+        seen.retain(|t| !t.back || is_seen(self.windows[&t.window].how));
+        seen.sort_by_key(|t| (!t.back, std::cmp::Reverse(depth(t.window))));
+        let mut moves: Vec<_> = seen
             .iter()
             .map(|t| (t.window, self.windows[&t.window].now, t.to))
-            .filter(|(_, from, to)| from.intersects(&self.area) || to.intersects(&self.area))
             .collect();
-        moves.sort_by_key(|(w, ..)| std::cmp::Reverse(depth(*w)));
+        moves.retain(|(_, from, to)| from.intersects(&self.area) || to.intersects(&self.area));
         let mut start: Vec<_> = moves.iter().map(|&(w, from, _)| (w, from)).collect();
         let held_picture = self.held_picture();
         start.extend(held_picture);
@@ -999,22 +1066,53 @@ impl Manager {
     }
 
     fn draw_marks(&mut self, moving: bool) {
+        let scene = self.scene();
+        let mut tabs = scene.tabs(&self.layout);
+        tabs.retain(|(_, r)| r.intersects(&self.area));
+        for (w, _) in &tabs {
+            if let Some(window) = self.windows.get_mut(w)
+                && window.small.is_none()
+            {
+                window.small = Some(Icon::of(*w, 16.0 * self.dpi));
+            }
+        }
         let mut marks = Vec::new();
+        let strips = scene
+            .strips
+            .iter()
+            .filter(|(_, r)| r.intersects(&self.area));
+        marks.extend(strips.map(|(_, r)| Mark::Strip(*r)));
+        for &(w, place) in &tabs {
+            let leaf = self.layout.node_of(w);
+            if let Some(icon) = self.windows.get(&w).and_then(|w| w.small.as_ref()) {
+                marks.push(Mark::Tab {
+                    place,
+                    icon,
+                    title: win::title(w),
+                    is_front: leaf.and_then(|id| self.layout.window_of(id)) == Some(w),
+                    is_hovered: self.hover == Some(Part::Tab(w)),
+                });
+            }
+        }
         if !moving {
             for window in self.windows.values().filter(|w| w.how == How::Icon) {
                 if let Some(icon) = &window.icon {
                     marks.push(Mark::Icon(window.now, icon));
                 }
             }
-            if let Some(w) = self.hover.and_then(|w| self.windows.get(&w)) {
+            if let Some(Part::Picture(w)) = self.hover
+                && let Some(w) = self.windows.get(&w)
+            {
                 marks.push(Mark::Hover(w.now));
             }
         }
         let moved = self.drag.as_ref().filter(|d| d.rest.is_some());
-        if let Some(node) = moved.and_then(|d| self.layout.node_of(d.window))
-            && let Some((_, r)) = self.scene().leaves.iter().find(|(id, _)| *id == node)
+        if let Some(d) = moved
+            && let Some(node) = self.layout.node_of(d.window)
+            && let Some((leaf, _)) = scene.place(node)
         {
-            marks.push(Mark::Slot(*r));
+            let tab = tabs.iter().find(|(w, _)| *w == d.window);
+            marks.push(Mark::Slot(tab.map_or(leaf, |(_, r)| *r)));
         }
         self.stage.draw(&marks, win::accent(), self.dpi);
     }
@@ -1274,14 +1372,15 @@ impl Manager {
     }
 
     /// Pictures can be rearranged as well. The window itself stays behind the backdrop.
-    fn start_picture_drag(&mut self, w: WindowId, grip: (f64, f64)) {
+    fn start_picture_drag(&mut self, w: WindowId, grip: (f64, f64), from: Rect) {
         let Some(window) = self.windows.get_mut(&w) else {
             return;
         };
         window.how = How::Picture;
+        window.now = from;
         self.drag = Some(Drag {
             window: w,
-            from: window.now,
+            from,
             was_maximised: false,
             before: (self.layout.clone(), self.camera.clone()),
             rest: None,
@@ -1358,6 +1457,12 @@ impl Manager {
             d.shown = spot;
             if changes {
                 (self.layout, self.camera) = with_drop(d, spot);
+                // Until the drop, the window that is there stays in view below the new tab.
+                if let (Some(Drop::Tab(node)), Some((rest, _))) = (spot, &d.rest)
+                    && let Some(front) = rest.window_of(node)
+                {
+                    self.layout.bring(front);
+                }
                 self.show(true);
             }
         }
@@ -1366,8 +1471,8 @@ impl Manager {
     /// Where the dragged window would land now.
     fn spot(&self) -> Option<Drop> {
         let (layout, camera) = self.drag.as_ref()?.rest.as_ref()?;
-        let scene = Scene::new(layout, camera.at(), self.area, GAP * self.dpi);
-        scene.drop_at(layout, win::cursor(), self.dpi)
+        let scene = Scene::new(layout, camera.at(), self.area, self.dpi);
+        scene.drop_at(layout, win::cursor())
     }
 
     fn end_drag(&mut self, w: WindowId) {
@@ -1457,14 +1562,18 @@ impl Manager {
     fn resize(&mut self, to: Rect) {
         let Some(d) = &self.drag else { return };
         let (from, (before, camera)) = (d.from, &d.before);
-        if before.node_of(d.window).is_none() {
+        let Some(node) = before.node_of(d.window) else {
             return;
-        }
+        };
         let near = GAP * self.dpi;
-        let gaps = Scene::new(before, camera.at(), self.area, near).gaps;
+        let scene = Scene::new(before, camera.at(), self.area, self.dpi);
+        // With tabs above it, the window is smaller than its place.
+        let Some((leaf, _)) = scene.place(node) else {
+            return;
+        };
         let find = |axis: Axis, edge: f64| {
-            let (cx, cy) = from.center();
-            gaps.iter().find(|g| {
+            let (cx, cy) = leaf.center();
+            scene.gaps.iter().find(|g| {
                 let l = g.line;
                 g.axis == axis
                     && match axis {
@@ -1474,17 +1583,17 @@ impl Manager {
             })
         };
         let sides = [
-            (Axis::Row, from.x, to.x),
-            (Axis::Row, from.right(), to.right()),
-            (Axis::Column, from.y, to.y),
-            (Axis::Column, from.bottom(), to.bottom()),
+            (Axis::Row, leaf.x, to.x - from.x),
+            (Axis::Row, leaf.right(), to.right() - from.right()),
+            (Axis::Column, leaf.y, to.y - from.y),
+            (Axis::Column, leaf.bottom(), to.bottom() - from.bottom()),
         ];
         let mut layout = before.clone();
-        for (axis, was, is) in sides {
-            if (is - was).abs() > 1.0
-                && let Some(g) = find(axis, was)
+        for (axis, edge, by) in sides {
+            if by.abs() > 1.0
+                && let Some(g) = find(axis, edge)
             {
-                layout.move_gap(g.split, g.index, (is - was) / g.span);
+                layout.move_gap(g.split, g.index, by / g.span);
             }
         }
         if layout != self.layout {
@@ -1514,12 +1623,16 @@ impl Manager {
 
     // The mouse on the backdrop
 
-    /// The picture at a point.
-    fn hit(&self, point: (f64, f64)) -> Option<WindowId> {
+    /// The tab or picture at a point.
+    fn hit(&self, point: (f64, f64)) -> Option<Part> {
+        let tabs = self.scene().tabs(&self.layout);
+        if let Some((w, _)) = tabs.into_iter().find(|(_, r)| r.contains(point)) {
+            return Some(Part::Tab(w));
+        }
         self.windows
             .iter()
             .find(|(_, w)| matches!(w.how, How::Picture | How::Icon) && w.now.contains(point))
-            .map(|(&w, _)| w)
+            .map(|(&w, _)| Part::Picture(w))
     }
 
     fn gap_at(&self, point: (f64, f64)) -> Option<Gap> {
@@ -1558,10 +1671,21 @@ impl Manager {
             self.show(false);
             return;
         }
-        if let Some((w, from)) = self.pressed {
+        if let Some((part, from)) = self.pressed {
             if (point.0 - from.0).hypot(point.1 - from.1) > 8.0 * self.dpi {
                 self.pressed = None;
-                self.start_picture_drag(w, from);
+                let (Part::Picture(w) | Part::Tab(w)) = part;
+                let Some(mut r) = self.windows.get(&w).map(|w| w.now) else {
+                    return;
+                };
+                if let Part::Tab(_) = part {
+                    // Its window is as large as all of the place, which would hide the rest.
+                    let scale = (260.0 * self.dpi / r.w).min(1.0);
+                    let (w, h) = (r.w * scale, r.h * scale);
+                    let (x, y) = (from.0 - w / 2.0, from.1 - 12.0 * self.dpi);
+                    r = Rect { x, y, w, h };
+                }
+                self.start_picture_drag(w, from, r);
             }
             return;
         }
@@ -1583,16 +1707,16 @@ impl Manager {
         self.set_hover(hit);
     }
 
-    fn set_hover(&mut self, w: Option<WindowId>) {
-        if self.hover != w && self.motion.is_none() {
-            self.hover = w;
+    fn set_hover(&mut self, part: Option<Part>) {
+        if self.hover != part && self.motion.is_none() {
+            self.hover = part;
             self.draw_marks(false);
         }
     }
 
     fn mouse_down(&mut self) {
         let point = win::cursor();
-        self.pressed = self.hit(point).map(|w| (w, point));
+        self.pressed = self.hit(point).map(|part| (part, point));
         if self.pressed.is_some() {
             self.stage.capture(true);
         }
@@ -1624,17 +1748,16 @@ impl Manager {
         if was_gap || picture.is_some() {
             return;
         }
-        let Some(w) = self
-            .pressed
-            .take()
-            .map(|(w, _)| w)
-            .filter(|&w| self.hit(win::cursor()) == Some(w))
-        else {
-            return;
-        };
-        self.used(w);
-        let to = self.layout.node_of(w).unwrap_or(self.layout.desktop());
-        self.look(|c, _| c.go(to));
+        let pressed = self.pressed.take().map(|(part, _)| part);
+        match pressed.filter(|_| self.hit(win::cursor()) == pressed) {
+            Some(Part::Tab(w)) => self.select(w),
+            Some(Part::Picture(w)) => {
+                self.used(w);
+                let to = self.layout.node_of(w).unwrap_or(self.layout.desktop());
+                self.look(|c, _| c.go(to));
+            }
+            None => {}
+        }
     }
 
     /// Esc, or something else that took the mouse in the middle of a drag. Put things back.
@@ -1688,6 +1811,11 @@ impl Manager {
             self.remove(w);
         }
     }
+}
+
+/// Whether the user can see it, as itself or as a picture.
+fn is_seen(how: How) -> bool {
+    matches!(how, How::Real | How::Picture | How::Icon)
 }
 
 /// The layout and camera with the dragged window dropped at `spot`.

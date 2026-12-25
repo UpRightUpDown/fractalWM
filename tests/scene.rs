@@ -8,7 +8,6 @@ const AREA: Rect = Rect {
     w: 1200.0,
     h: 800.0,
 };
-const GAP: f64 = 8.0;
 const A: WindowId = 1;
 const B: WindowId = 2;
 const C: WindowId = 3;
@@ -38,7 +37,7 @@ fn place(s: &Scene, id: NodeId) -> Rect {
 #[test]
 fn everything_fits_the_area_with_the_same_gap_all_round() {
     let l = two();
-    let s = Scene::new(&l, l.root(), AREA, GAP);
+    let s = Scene::new(&l, l.root(), AREA, 1.0);
     assert!(close(
         place(&s, l.node_of(A).unwrap()),
         r(108.0, 58.0, 588.0, 388.0)
@@ -53,7 +52,7 @@ fn everything_fits_the_area_with_the_same_gap_all_round() {
 #[test]
 fn a_window_on_its_own_fills_the_area_and_the_rest_moves_out_of_view() {
     let l = two();
-    let s = Scene::new(&l, l.node_of(B).unwrap(), AREA, GAP);
+    let s = Scene::new(&l, l.node_of(B).unwrap(), AREA, 1.0);
     assert!(close(place(&s, l.node_of(B).unwrap()), AREA));
     for other in [l.node_of(A).unwrap(), l.desktop()] {
         assert!(!place(&s, other).intersects(&AREA));
@@ -64,7 +63,7 @@ fn a_window_on_its_own_fills_the_area_and_the_rest_moves_out_of_view() {
 fn a_space_fills_the_area_with_its_own_windows() {
     let l = two();
     let left = l.parent(l.node_of(A).unwrap()).unwrap();
-    let s = Scene::new(&l, left, AREA, GAP);
+    let s = Scene::new(&l, left, AREA, 1.0);
     assert!(close(
         place(&s, l.node_of(A).unwrap()),
         r(108.0, 58.0, 1184.0, 388.0)
@@ -126,8 +125,8 @@ fn a_floating_window_moved_in_a_small_desktop_keeps_that_spot_when_zoomed_back()
 fn where_a_dragged_window_lands() {
     let l = two();
     let (a, d) = (l.node_of(A).unwrap(), l.desktop());
-    let s = Scene::new(&l, l.root(), AREA, GAP);
-    let drop = |x, y| s.drop_at(&l, (x, y), 1.0);
+    let s = Scene::new(&l, l.root(), AREA, 1.0);
+    let drop = |x, y| s.drop_at(&l, (x, y));
     // The edge of the screen wins over the window under it.
     assert_eq!(drop(101.0, 250.0), Some(Drop::Edge(Side::Left)));
     assert_eq!(drop(1298.0, 400.0), Some(Drop::Edge(Side::Right)));
@@ -136,8 +135,9 @@ fn where_a_dragged_window_lands() {
     assert_eq!(drop(400.0, 420.0), Some(Drop::Beside(a, Side::Bottom)));
     // The gap counts as the edge of a window beside it.
     assert_eq!(drop(400.0, 449.0), Some(Drop::Beside(a, Side::Bottom)));
-    // The middle of a window is not a place to dock.
-    assert_eq!(drop(400.0, 250.0), None);
+    // The middle shares the place. Just outside of that, the window goes back.
+    assert_eq!(drop(400.0, 250.0), Some(Drop::Tab(a)));
+    assert_eq!(drop(400.0, 58.0 + 0.3 * 388.0), None);
     // Most of the Desktop floats, its rim docks.
     assert_eq!(drop(1000.0, 400.0), Some(Drop::Float));
     assert_eq!(drop(712.0, 400.0), Some(Drop::Beside(d, Side::Left)));
@@ -150,19 +150,48 @@ fn a_dropped_window_is_in_view_with_what_was_there() {
     let l = two();
     let (a, desktop) = (l.node_of(A).unwrap(), l.desktop());
     for at in [l.root(), a, desktop] {
-        let seen: Vec<_> = Scene::new(&l, at, AREA, GAP).leaves;
+        let seen: Vec<_> = Scene::new(&l, at, AREA, 1.0).leaves;
         let seen: Vec<_> = seen.iter().filter(|(_, r)| r.intersects(&AREA)).collect();
         for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
             let beside = seen.iter().map(|(id, _)| Drop::Beside(*id, side));
-            for spot in beside.chain([Drop::Edge(side)]) {
+            let tabs = seen.iter().map(|(id, _)| Drop::Tab(*id));
+            for spot in beside.chain(tabs).chain([Drop::Edge(side)]) {
                 let (mut after, mut camera) = (l.clone(), Camera::new(&l));
                 camera.go(at);
                 drop_window(&mut after, &mut camera, C, spot);
-                let s = Scene::new(&after, camera.at(), AREA, GAP);
-                for id in seen.iter().map(|(id, _)| *id).chain(after.node_of(C)) {
+                let s = Scene::new(&after, camera.at(), AREA, 1.0);
+                let new = after.node_of(C).filter(|_| spot != Drop::Tab(desktop));
+                for id in seen.iter().map(|(id, _)| *id).chain(new) {
                     assert!(place(&s, id).intersects(&AREA), "{spot:?} from {at:?}");
                 }
             }
         }
     }
+}
+
+#[test]
+fn windows_that_share_a_place_get_a_row_of_tabs_above_them() {
+    let mut l = two();
+    let a = l.node_of(A).unwrap();
+    assert!(Scene::new(&l, l.root(), AREA, 1.0).strips.is_empty());
+    drop_window(&mut l, &mut Camera::new(&two()), C, Drop::Tab(a));
+    let s = Scene::new(&l, l.root(), AREA, 1.0);
+    let whole = r(108.0, 58.0, 588.0, 388.0);
+    let (leaf, content) = s.place(a).unwrap();
+    assert!(close(leaf, whole));
+    assert!(close(content, r(108.0, 92.0, 588.0, 354.0)));
+    let tabs = s.tabs(&l);
+    assert_eq!(tabs.iter().map(|t| t.0).collect::<Vec<_>>(), vec![A, C]);
+    assert!(close(tabs[0].1, r(108.0, 58.0, 220.0, 30.0)));
+    assert!(close(tabs[1].1, r(328.0, 58.0, 220.0, 30.0)));
+    // All of the row takes another tab.
+    assert_eq!(s.drop_at(&l, (600.0, 77.0)), Some(Drop::Tab(a)));
+    // Many tabs share the row, and a small place has no room for one.
+    for w in 10..20 {
+        l.add_tab(w, a);
+    }
+    let last = Scene::new(&l, l.root(), AREA, 1.0).tabs(&l)[11].1;
+    assert!(close(last, r(108.0 + 11.0 * 49.0, 58.0, 49.0, 30.0)));
+    let tiny = Scene::new(&l, l.root(), r(0.0, 0.0, 400.0, 300.0), 1.0);
+    assert!(tiny.strips.is_empty());
 }

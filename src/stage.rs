@@ -15,6 +15,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::SystemParametersInfoForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
 };
@@ -34,7 +35,41 @@ pub enum Mark<'a> {
     Hover(Rect),
     /// A window that is too small to recognise.
     Icon(Rect, &'a Icon),
+    /// What a row of tabs is drawn on.
+    Strip(Rect),
+    Tab {
+        place: Rect,
+        icon: &'a Icon,
+        title: String,
+        is_front: bool,
+        is_hovered: bool,
+    },
 }
+
+/// The colours of a row of tabs, close to those Windows uses in its own apps.
+struct Colours {
+    strip: u32,
+    front: u32,
+    hover: u32,
+    text: u32,
+    /// For the tabs in the back.
+    quiet: u32,
+}
+
+const LIGHT: Colours = Colours {
+    strip: 0xe8e8e8,
+    front: 0xffffff,
+    hover: 0xf2f2f2,
+    text: 0x1b1b1b,
+    quiet: 0x4a4a4a,
+};
+const DARK: Colours = Colours {
+    strip: 0x202020,
+    front: 0x3a3a3a,
+    hover: 0x2d2d2d,
+    text: 0xffffff,
+    quiet: 0xc8c8c8,
+};
 
 pub struct Icon {
     pixels: Vec<u32>,
@@ -56,7 +91,7 @@ impl Stage {
     pub fn new(area: Rect) -> Self {
         unsafe {
             let instance = GetModuleHandleW(null());
-            let (name, title) = (wide("fractalWM.Backdrop"), wide("fractalWM"));
+            let name = wide("fractalWM.Backdrop");
             let class = WNDCLASSW {
                 style: CS_DBLCLKS,
                 lpfnWndProc: Some(on_message),
@@ -69,27 +104,28 @@ impl Stage {
             // Chromium apps stop drawing when a normal window covers them, and leave tool windows
             // out of that check. Being one is what keeps their pictures live.
             let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let make = |ex, owner| {
-                let (class, title) = (name.as_ptr(), title.as_ptr());
+            let make = |ex, title| {
+                let (class, title) = (name.as_ptr(), wide(title));
                 let none = null_mut();
                 CreateWindowExW(
                     ex,
                     class,
-                    title,
+                    title.as_ptr(),
                     WS_POPUP,
                     0,
                     0,
                     1,
                     1,
-                    owner,
+                    none,
                     none,
                     instance,
                     null(),
                 )
             };
-            let window = make(ex, null_mut());
-            // Windows keeps an owned window above its owner.
-            let marks = make(ex | WS_EX_LAYERED | WS_EX_TRANSPARENT, window);
+            let window = make(ex, "fractalWM");
+            // Not owned by the backdrop. Windows moves owned windows along by itself, and when both
+            // went above everything it left the backdrop behind now and then.
+            let marks = make(ex | WS_EX_LAYERED | WS_EX_TRANSPARENT, "fractalWM outlines");
             let mut stage = Stage {
                 window,
                 marks,
@@ -202,9 +238,14 @@ impl Stage {
     }
 
     /// Put the backdrop directly below `above`, or at one of the `HWND_` positions, and show it.
+    /// The outlines go in between.
     pub fn show_below(&self, above: WindowId) {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        unsafe { SetWindowPos(self.window, hwnd(above), 0, 0, 0, 0, flags) };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        unsafe {
+            SetWindowPos(self.marks, hwnd(above), 0, 0, 0, 0, flags);
+            let flags = flags | SWP_SHOWWINDOW;
+            SetWindowPos(self.window, self.marks, 0, 0, 0, 0, flags);
+        }
     }
 
     pub fn hide(&mut self) {
@@ -222,6 +263,7 @@ impl Stage {
         }
         self.canvas.clear();
         let radius = 8.0 * dpi;
+        let colours = if win::is_light() { LIGHT } else { DARK };
         let local = |r: &Rect| Rect {
             x: r.x - self.area.x,
             y: r.y - self.area.y,
@@ -239,20 +281,56 @@ impl Stage {
                     self.canvas
                         .picture(&icon.pixels, icon.size, local(r).center());
                 }
+                Mark::Strip(r) => self.canvas.fill(local(r), radius, colours.strip, 1.0),
+                Mark::Tab {
+                    place,
+                    icon,
+                    title,
+                    is_front,
+                    is_hovered,
+                } => {
+                    let r = local(place).inset(3.0 * dpi);
+                    if *is_front || *is_hovered {
+                        let colour = if *is_front {
+                            colours.front
+                        } else {
+                            colours.hover
+                        };
+                        self.canvas.fill(r, radius - 3.0 * dpi, colour, 1.0);
+                    }
+                    let (size, space) = (icon.size as f64, 8.0 * dpi);
+                    // A tab with no room for words is only an icon.
+                    let from = r.x + space + size + space;
+                    let width = r.right() - space - from;
+                    let (x, y) = r.center();
+                    if width < 24.0 * dpi {
+                        self.canvas.picture(&icon.pixels, icon.size, (x, y));
+                        continue;
+                    }
+                    let at = (r.x + space + size / 2.0, y);
+                    self.canvas.picture(&icon.pixels, icon.size, at);
+                    let colour = if *is_front {
+                        colours.text
+                    } else {
+                        colours.quiet
+                    };
+                    let (w, h) = (width as i32, r.h as i32);
+                    let cover = words(title, w, h, dpi);
+                    self.canvas.mask(&cover, w as usize, (from, r.y), colour);
+                }
             }
         }
         self.has_marks = !marks.is_empty();
         self.present();
         unsafe {
-            ShowWindow(
-                self.marks,
-                if self.has_marks {
-                    SW_SHOWNOACTIVATE
-                } else {
-                    SW_HIDE
-                },
-            )
-        };
+            let show = if self.has_marks {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_HIDEWINDOW
+            };
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | show;
+            SetWindowPos(self.marks, null_mut(), 0, 0, 0, 0, flags);
+        }
     }
 
     fn present(&self) {
@@ -332,9 +410,43 @@ fn with_bitmap(w: i32, h: i32, f: impl FnOnce(HDC, &mut [u32])) {
     }
 }
 
+/// One line of text in the font of Windows' own menus, as the opacity of each pixel.
+fn words(text: &str, w: i32, h: i32, dpi: f64) -> Vec<u8> {
+    let mut out = Vec::new();
+    with_bitmap(w, h, |dc, pixels| {
+        unsafe {
+            let mut metrics: NONCLIENTMETRICSW = zeroed();
+            let size = size_of::<NONCLIENTMETRICSW>() as u32;
+            metrics.cbSize = size;
+            let (what, dpi) = (SPI_GETNONCLIENTMETRICS, (96.0 * dpi) as u32);
+            SystemParametersInfoForDpi(what, size, (&raw mut metrics).cast(), 0, dpi);
+            // The other kind of smoothing is in colour, which needs to know what is behind it.
+            metrics.lfMenuFont.lfQuality = ANTIALIASED_QUALITY;
+            let font = CreateFontIndirectW(&metrics.lfMenuFont);
+            let before = SelectObject(dc, font);
+            SetTextColor(dc, 0xff_ffff);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            let how = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+            DrawTextW(dc, wide(text).as_ptr(), -1, &mut r, how);
+            GdiFlush();
+            SelectObject(dc, before);
+            DeleteObject(font);
+        }
+        out = pixels.iter().map(|p| *p as u8).collect();
+    });
+    out
+}
+
 impl Icon {
-    pub fn of(w: WindowId, dpi: f64) -> Self {
-        let size = (32.0 * dpi).round() as i32;
+    /// The icon of a window, `size` pixels wide.
+    pub fn of(w: WindowId, size: f64) -> Self {
+        let size = size.round() as i32;
         let mut pixels = Vec::new();
         with_bitmap(size, size, |dc, drawn| {
             unsafe {
@@ -342,7 +454,7 @@ impl Icon {
                     dc,
                     0,
                     0,
-                    icon_handle(w),
+                    icon_handle(w, size),
                     size,
                     size,
                     0,
@@ -369,17 +481,22 @@ impl Icon {
     }
 }
 
-fn icon_handle(w: WindowId) -> HICON {
+fn icon_handle(w: WindowId, size: i32) -> HICON {
+    let (mut kinds, mut indexes) = ([ICON_BIG, ICON_SMALL2], [GCLP_HICON, GCLP_HICONSM]);
+    if size <= 24 {
+        kinds.reverse();
+        indexes.reverse();
+    }
     unsafe {
         let mut icon = 0usize;
-        for size in [ICON_BIG, ICON_SMALL2] {
+        for kind in kinds {
             let flags = SMTO_ABORTIFHUNG;
-            SendMessageTimeoutW(hwnd(w), WM_GETICON, size as usize, 0, flags, 50, &mut icon);
+            SendMessageTimeoutW(hwnd(w), WM_GETICON, kind as usize, 0, flags, 50, &mut icon);
             if icon != 0 {
                 return icon as HICON;
             }
         }
-        for index in [GCLP_HICON, GCLP_HICONSM] {
+        for index in indexes {
             icon = GetClassLongPtrW(hwnd(w), index);
             if icon != 0 {
                 return icon as HICON;

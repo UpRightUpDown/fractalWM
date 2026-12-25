@@ -40,7 +40,7 @@ static ZOOMABLE: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 const CTRL_ALT: u32 = MOD_CONTROL | MOD_ALT;
-const KEYS: [(u32, u16, Command, &str); 10] = [
+const KEYS: [(u32, u16, Command, &str); 12] = [
     (
         CTRL_ALT,
         VK_SPACE,
@@ -91,6 +91,18 @@ const KEYS: [(u32, u16, Command, &str); 10] = [
         Command::Focused,
         "Ctrl+Alt+Enter: this window on its own, or go back",
     ),
+    (
+        CTRL_ALT,
+        VK_NEXT,
+        Command::Tab(true),
+        "Ctrl+Alt+Page Down: next tab",
+    ),
+    (
+        CTRL_ALT,
+        VK_PRIOR,
+        Command::Tab(false),
+        "Ctrl+Alt+Page Up: previous tab",
+    ),
 ];
 
 fn main() {
@@ -131,8 +143,9 @@ fn main() {
     // Hear about signing out before the other apps close, while the layout is still whole.
     unsafe { SetProcessShutdownParameters(0x3ff, 0) };
     let owner = make_owner();
-    let mut manager = Manager::new(owner);
+    // Before the manager looks at the windows, so that nothing they do in between is missed.
     watch_windows();
+    let mut manager = Manager::new(owner);
     register_keys(owner, &manager);
     std::thread::spawn(watch_wheel);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
@@ -163,6 +176,7 @@ fn run(manager: &mut Manager) {
                     let keys = KEYS.map(|(.., text)| text).join("\n");
                     let mouse = "Alt+scroll: zoom in and out\n\
                                  Drag a window to an edge: dock it\n\
+                                 Drag a window to the middle of another: share its place, as tabs\n\
                                  Maximise a docked window: show it on its own, or go back\n\
                                  Double-click the desktop: show it on its own";
                     say(&format!("{keys}\n\n{mouse}"));

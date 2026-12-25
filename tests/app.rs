@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const EVERYTHING: usize = 0;
 const FOCUSED: usize = 9;
+const NEXT_TAB: usize = 10;
 /// Its number in the menu of the icon by the clock.
 const FLOAT_ALL: usize = 6;
 const DESKTOP: &str = "fractalWM-test";
@@ -70,8 +71,16 @@ impl Win {
 
     fn hold_at_the_left_edge(self) {
         self.tell(EVENT_SYSTEM_MOVESIZESTART);
-        // Drawing is slow while the PC is locked, so the last change may still be on its way.
-        sleep(Duration::from_millis(1200));
+        // The last change may still be on its way.
+        let mut still = (self.edges(), Instant::now());
+        let start = Instant::now();
+        while still.1.elapsed() < Duration::from_millis(400) {
+            assert!(start.elapsed() < Duration::from_secs(8), "it keeps moving");
+            sleep(Duration::from_millis(40));
+            if self.edges() != still.0 {
+                still = (self.edges(), Instant::now());
+            }
+        }
         // A little at a time, as a hand would.
         let [l, t, ..] = self.edges();
         let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
@@ -80,7 +89,7 @@ impl Win {
             unsafe { SetWindowPos(self.h(), null_mut(), x, y, 0, 0, flags) };
             sleep(Duration::from_millis(40));
         }
-        sleep(Duration::from_millis(800));
+        sleep(Duration::from_millis(400));
     }
 
     fn is_above(self, other: Win) -> bool {
@@ -100,10 +109,9 @@ fn find(class: &str) -> Win {
 }
 
 fn backdrop() -> Win {
-    // The window for outlines has the same class, and is owned by the backdrop.
-    let first = find("fractalWM.Backdrop");
-    let owner = unsafe { GetWindow(first.h(), GW_OWNER) } as isize;
-    if owner == 0 { first } else { Win(owner) }
+    // The window for outlines has the same class.
+    let (class, title) = (wide("fractalWM.Backdrop"), wide("fractalWM"));
+    Win(unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) } as isize)
 }
 
 #[track_caller]
@@ -163,15 +171,22 @@ fn open(desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
             DispatchMessageW(&message);
         }
     });
-    receive.iter().collect()
+    let windows: Vec<Win> = receive.iter().collect();
+    OPEN.lock().unwrap().extend(&windows);
+    windows
 }
 
 /// Only one copy of fractalWM can run.
 static ONE: Mutex<()> = Mutex::new(());
+/// Every window a test opened, to close them before the next one.
+static OPEN: Mutex<Vec<Win>> = Mutex::new(Vec::new());
 
 /// A desktop to run on, and the work area there.
 fn desktop() -> (MutexGuard<'static, ()>, usize, Edges) {
     let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    for w in OPEN.lock().unwrap().drain(..) {
+        unsafe { PostMessageW(w.h(), WM_CLOSE, 0, 0) };
+    }
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let name = wide(DESKTOP);
@@ -224,8 +239,8 @@ impl App {
                 app.assert_running();
                 app.file().exists()
             });
-            // The file comes just before it starts to listen.
-            sleep(Duration::from_millis(500));
+            // It answers once it handles what windows do.
+            SendMessageW(find("fractalWM.Owner").h(), WM_NULL, 0, 0);
             app
         }
     }
@@ -532,4 +547,79 @@ fn layouts_come_back() {
     app.assert_running();
     assert!(is_near(a.edges(), before[0]));
     app.quit();
+}
+
+#[test]
+fn windows_share_a_place_as_tabs() {
+    let (_one, desktop, [left, top, right, bottom]) = desktop();
+    let windows = open_windows(desktop, vec![[200, 150, 1000, 700], [300, 200, 1050, 720]]);
+    let [a, b] = windows[..] else {
+        panic!("two windows")
+    };
+    let before = [a.edges(), b.edges()];
+    // Nobody can point at the middle of a window here, so the tabs come from a saved layout.
+    let app = App::start();
+    a.drag_to_the_left_edge();
+    b.drag_to_the_left_edge();
+    wait_until("both to dock", || {
+        b.edges()[0] - left < 30 && a.edges()[1] - top < 30
+    });
+    app.quit();
+    let saved = std::fs::read_to_string(app.layouts()).unwrap();
+    let tabs: Vec<_> = saved.lines().filter(|l| l.starts_with("window")).collect();
+    let board = saved.lines().find(|l| l.starts_with("board")).unwrap();
+    let board = board.rsplit_once('\t').unwrap().0;
+    let layout = format!(
+        "fractalWM layouts 1\n{board}\t0\nrow\t1\t2\nstack\t0.5\t2\t0\n{}\n{}\ndesktop\t0.5\n",
+        tabs[1], tabs[0]
+    );
+    std::fs::write(app.layouts(), layout).unwrap();
+
+    // Both have the left half, below the row of tabs, and one of them shows.
+    let app = app.start_again();
+    let middle = (left + right) / 2;
+    let in_place = |w: Win| {
+        let [l, t, r, b] = w.edges();
+        l - left < 30 && t - top > 30 && t - top < 120 && bottom - b < 30 && r <= middle
+    };
+    let shows = |front: Win, back: Win| {
+        front.is_above(backdrop()) && backdrop().is_above(back) && in_place(front)
+    };
+    wait_until("the first tab", || shows(a, b));
+    wait_until("the second to be ready behind it", || in_place(b));
+
+    // With the keyboard, by going to the window, and with a click on its tab.
+    app.press(NEXT_TAB);
+    wait_until("the second tab", || shows(b, a));
+    // Windows tells about the switch itself first.
+    sleep(Duration::from_millis(500));
+    a.tell(EVENT_SYSTEM_FOREGROUND);
+    wait_until("the window that was picked", || shows(a, b));
+    app.press(FOCUSED);
+    wait_until("the tabs to fill the screen", || {
+        a.edges()[2] == right && a.edges()[1] - top > 30
+    });
+    app.press(NEXT_TAB);
+    wait_until("the second tab there", || shows_alone(b, a));
+    // The pointer is in the top left corner, which is on the first tab.
+    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+        unsafe { PostMessageW(backdrop().h(), message, 0, 0) };
+    }
+    wait_until("the first tab there", || shows_alone(a, b));
+    app.press(EVERYTHING);
+    wait_until("everything to be back in view", || shows(a, b));
+
+    // Minimising or closing one leaves the other, without a row of tabs.
+    unsafe { ShowWindowAsync(a.h(), SW_MINIMIZE) };
+    wait_until("the other on its own", || b.edges()[1] - top < 30);
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("the first to show again", || shows(a, b));
+    app.quit();
+    wait_until("both to be back", || {
+        is_near(a.edges(), before[0]) && is_near(b.edges(), before[1])
+    });
+}
+
+fn shows_alone(front: Win, back: Win) -> bool {
+    front.is_above(backdrop()) && backdrop().is_above(back)
 }

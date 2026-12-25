@@ -21,6 +21,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -372,6 +373,27 @@ pub fn cursor() -> (f64, f64) {
     let mut p = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut p) };
     (p.x as f64, p.y as f64)
+}
+
+/// Whether the user's apps are light, which is what Windows does when it was never set.
+pub fn is_light() -> bool {
+    let (mut light, mut size) = (1u32, 4u32);
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let name = wide("AppsUseLightTheme");
+    unsafe {
+        let (kind, out) = (RRF_RT_REG_DWORD, (&raw mut light).cast());
+        let (key, name) = (key.as_ptr(), name.as_ptr());
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            kind,
+            null_mut(),
+            out,
+            &mut size,
+        );
+    }
+    light != 0
 }
 
 /// The colour the user picked in Windows settings, as 0xRRGGBB.

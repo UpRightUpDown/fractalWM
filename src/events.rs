@@ -16,6 +16,8 @@ pub enum Command {
     Back,
     Forward,
     Focused,
+    /// The tab after this one, or the one before it.
+    Tab(bool),
     FloatAll,
     Shortcuts,
     Quit,

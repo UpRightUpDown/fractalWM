@@ -21,6 +21,9 @@ The first time, nothing moves when it starts. After that, the layout you had com
 |---|---|
 | Dock a window | Drag it to an edge of the screen, or to an edge of another window |
 | Nest a window | Drag it to an edge of a docked window that runs the other way |
+| Let windows share a place, as tabs | Drag a window to the middle of a docked one |
+| Show another tab | Click it, or Ctrl+Alt+Page Down or Page Up |
+| Take a window out of the tabs | Drag its tab away, or drag the window |
 | Float a window again | Drag it onto the Desktop, the space where windows float |
 | Move a window that is a picture | Drag the picture. It docks the same way |
 | Call off a drag, of a window, a picture or a gap | Press Esc |
@@ -43,7 +46,7 @@ Windows has its own snapping, at the edges of the screen and with the Windows ke
 ## What it does not do yet
 
 - It works on the main monitor only. Windows on other monitors are left alone.
-- Tab groups and saved views come next.
+- Saved views come next.
 - A layout belongs to the virtual desktop you made it on. fractalWM steps aside on the others.
 - Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
 
