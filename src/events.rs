@@ -18,6 +18,11 @@ pub enum Command {
     Focused,
     /// The tab after this one, or the one before it.
     Tab(bool),
+    /// Go to a saved view, by its place in the list.
+    View(usize),
+    /// Ask for a name for what is in view.
+    NameView,
+    ForgetView(usize),
     FloatAll,
     Shortcuts,
     Quit,
@@ -37,6 +42,10 @@ pub enum Event {
     /// Another window took the mouse while a button was down, or we let go of it.
     MouseLost,
     DoubleClick,
+    /// The user wants the menu of the icon by the clock.
+    Menu,
+    /// The user gave a view its name.
+    Named,
     ScreenChanged,
     /// Explorer restarted, so the tray icon is gone.
     TaskbarCreated,

@@ -1,6 +1,6 @@
 //! What the camera shows: where each leaf goes on the screen and how it is drawn there.
 
-use crate::camera::Camera;
+use crate::camera::{Camera, View};
 use crate::layout::{Gap, Layout, NodeId, Rect, Side, WindowId};
 
 /// Between windows, and around them. Sizes here are before display scaling.
@@ -179,6 +179,22 @@ pub fn drop_window(layout: &mut Layout, camera: &mut Camera, window: WindowId, s
         Drop::Tab(node) => layout.add_tab(window, node),
         Drop::Float => {}
     }
+}
+
+/// Undocking a window that is dragged ends the views of its own place. After it is dropped, they
+/// show its new one. `was` is the layout and camera from before the drag.
+pub fn keep_views(was: (&Layout, &Camera), layout: &Layout, camera: &mut Camera, window: WindowId) {
+    let moved = |id: NodeId| match layout.node_of(window) {
+        Some(new) if was.0.node_of(window) == Some(id) && !layout.has(id) => new,
+        _ => id,
+    };
+    let views = was.1.views.iter().filter_map(|v| {
+        let now = camera.views.iter().find(|now| now.name == v.name);
+        let moved = || Some(moved(v.node)).filter(|&id| layout.has(id));
+        let node = now.map(|now| now.node).or_else(moved)?;
+        Some(View { node, ..v.clone() })
+    });
+    camera.views = views.collect();
 }
 
 fn nearest_side(r: Rect, (x, y): (f64, f64)) -> (Side, f64) {

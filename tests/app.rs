@@ -24,8 +24,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const EVERYTHING: usize = 0;
 const FOCUSED: usize = 9;
 const NEXT_TAB: usize = 10;
+const FIRST_VIEW: usize = 100;
 /// Its number in the menu of the icon by the clock.
 const FLOAT_ALL: usize = 6;
+const NAME_VIEW: usize = 3000;
+const FORGET_FIRST_VIEW: usize = 2000;
 const DESKTOP: &str = "fractalWM-test";
 
 fn wide(s: &str) -> Vec<u16> {
@@ -622,4 +625,56 @@ fn windows_share_a_place_as_tabs() {
 
 fn shows_alone(front: Win, back: Win) -> bool {
     front.is_above(backdrop()) && backdrop().is_above(back)
+}
+
+#[test]
+fn a_view_with_a_name_is_there_after_a_restart() {
+    let (_one, desktop, [left, top, right, bottom]) = desktop();
+    let a = open_windows(desktop, vec![[200, 150, 1000, 700]])[0];
+    let app = App::start();
+    let fills = |w: Win| is_near(w.edges(), [left, top, right, bottom]);
+    let is_half = || a.edges()[0] - left < 30 && a.edges()[2] < right - 60;
+    a.drag_to_the_left_edge();
+    wait_until("it to dock", is_half);
+    app.press(FOCUSED);
+    wait_until("it to fill the screen", || fills(a));
+
+    app.pick(NAME_VIEW);
+    let ask = || Win(unsafe { FindWindowW(null(), wide("Save this view").as_ptr()) } as isize);
+    wait_until("the question", || ask().0 != 0);
+    unsafe {
+        let field = GetDlgItem(ask().h(), 10);
+        let text =
+            |to: &mut [u16]| SendMessageW(field, WM_GETTEXT, to.len(), to.as_mut_ptr() as isize);
+        let mut first = [0u16; 32];
+        text(&mut first);
+        assert!(first.starts_with(&"Window 0".encode_utf16().collect::<Vec<_>>()));
+        SendMessageW(field, WM_SETTEXT, 0, wide("Mail & more").as_ptr() as isize);
+        PostMessageW(ask().h(), WM_COMMAND, IDOK as usize, 0);
+    }
+    wait_until("the question to go", || ask().0 == 0);
+    app.press(EVERYTHING);
+    wait_until("everything", is_half);
+    app.press(FIRST_VIEW);
+    wait_until("the view", || fills(a));
+    app.press(EVERYTHING);
+    wait_until("everything once more", is_half);
+    app.quit();
+    assert!(
+        std::fs::read_to_string(app.layouts())
+            .unwrap()
+            .contains("Mail & more")
+    );
+
+    let app = app.start_again();
+    wait_until("the layout to be back", is_half);
+    app.press(FIRST_VIEW);
+    wait_until("the view to work again", || fills(a));
+    app.pick(FORGET_FIRST_VIEW);
+    app.press(EVERYTHING);
+    wait_until("everything at the end", is_half);
+    app.press(FIRST_VIEW);
+    sleep(Duration::from_millis(500));
+    assert!(is_half(), "a view that was removed does nothing");
+    app.quit();
 }

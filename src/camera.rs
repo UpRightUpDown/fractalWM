@@ -14,6 +14,15 @@ pub struct Camera {
     at: NodeId,
     back: Vec<NodeId>,
     forward: Vec<NodeId>,
+    /// Places the user gave a name, in the order they were made.
+    pub views: Vec<View>,
+}
+
+/// A window, or a space of several, with a name to go back to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub name: String,
+    pub node: NodeId,
 }
 
 impl Camera {
@@ -22,6 +31,7 @@ impl Camera {
             at: layout.root(),
             back: Vec::new(),
             forward: Vec::new(),
+            views: Vec::new(),
         }
     }
 
@@ -49,6 +59,17 @@ impl Camera {
             self.back(layout);
         } else {
             self.go(target);
+        }
+    }
+
+    /// Give a place a name. A name that is taken moves there.
+    pub fn save_view(&mut self, name: &str, node: NodeId) {
+        match self.views.iter_mut().find(|v| v.name == name) {
+            Some(view) => view.node = node,
+            None => self.views.push(View {
+                name: name.into(),
+                node,
+            }),
         }
     }
 
@@ -138,6 +159,19 @@ impl Camera {
 
     /// Keep showing the same thing after the layout changed from `before` to `after`.
     pub fn follow(&mut self, before: &Layout, after: &Layout) {
+        self.views.retain_mut(|v| {
+            if v.node == before.root() {
+                v.node = after.root();
+            } else if !after.has(v.node) {
+                // A space with one child left dissolves into that child.
+                let children = before.children(v.node);
+                match children.into_iter().find(|&id| after.has(id)) {
+                    Some(left) => v.node = left,
+                    None => return false,
+                }
+            }
+            true
+        });
         // The root gets a new id when the tree grows or shrinks at the top. It is still everything.
         for id in self
             .back

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use fractalwm::camera::View;
 use fractalwm::layout::{Layout, Rect, Side, WindowId};
 use fractalwm::saved::{App, Board, Known, pair, read, write};
 
@@ -44,6 +45,16 @@ fn board(monitor: &str) -> Board {
         monitor: monitor.into(),
         at: l.parent(l.node_of(2).unwrap()).unwrap(),
         windows: (1..).zip(titles).map(|(w, t)| (w, known(w, t))).collect(),
+        views: vec![
+            View {
+                name: "All\tof it".into(),
+                node: l.root(),
+            },
+            View {
+                name: "\u{65e5}\u{672c}".into(),
+                node: l.node_of(3).unwrap(),
+            },
+        ],
         layout: l,
     }
 }
@@ -73,6 +84,12 @@ fn a_layout_comes_back_the_same_after_writing_and_reading_it() {
         };
         assert_eq!(places(&is), places(&was));
         assert_eq!(is.layout.windows_in(is.at), vec![2, 3, 4]);
+        let views = [
+            ("All of it", is.layout.root()),
+            ("\u{65e5}\u{672c}", is.layout.node_of(3).unwrap()),
+        ];
+        let read = is.views.iter().map(|v| (v.name.as_str(), v.node));
+        assert_eq!(read.collect::<Vec<_>>(), views);
     }
 }
 
@@ -93,6 +110,8 @@ fn a_file_that_makes_no_sense_never_gives_a_broken_layout() {
             bytes[i] = with;
             for b in read(&String::from_utf8_lossy(&bytes)) {
                 assert!(b.layout.has(b.at) && b.layout.has(b.layout.desktop()));
+                let is_good = |v: &View| b.layout.has(v.node) && !v.name.trim().is_empty();
+                assert!(b.views.iter().all(is_good));
                 for (_, r) in b.layout.leaves(SCREEN) {
                     assert!(r.w.is_finite() && r.w > 0.0 && r.h.is_finite() && r.h > 0.0);
                 }

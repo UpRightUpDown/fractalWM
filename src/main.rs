@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
+mod ask;
 mod events;
+mod keys;
 mod manager;
 mod rescue;
 mod stage;
@@ -12,7 +14,7 @@ use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
-use fractalwm::layout::{Side, WindowId};
+use fractalwm::layout::WindowId;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -38,72 +40,6 @@ static OWNER: AtomicIsize = AtomicIsize::new(0);
 static ZOOMABLE: AtomicBool = AtomicBool::new(false);
 /// Explorer sends this message when it has restarted.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
-
-const CTRL_ALT: u32 = MOD_CONTROL | MOD_ALT;
-const KEYS: [(u32, u16, Command, &str); 12] = [
-    (
-        CTRL_ALT,
-        VK_SPACE,
-        Command::Everything,
-        "Ctrl+Alt+Space: show everything, or go back",
-    ),
-    (
-        CTRL_ALT,
-        VK_UP,
-        Command::Out,
-        "Ctrl+Alt+Up: step out a level",
-    ),
-    (
-        CTRL_ALT,
-        VK_DOWN,
-        Command::In,
-        "Ctrl+Alt+Down: step in a level",
-    ),
-    (
-        CTRL_ALT,
-        VK_LEFT,
-        Command::Sideways(Side::Left),
-        "Ctrl+Alt+Left: go to the left",
-    ),
-    (
-        CTRL_ALT,
-        VK_RIGHT,
-        Command::Sideways(Side::Right),
-        "Ctrl+Alt+Right: go to the right",
-    ),
-    (
-        CTRL_ALT | MOD_SHIFT,
-        VK_UP,
-        Command::Sideways(Side::Top),
-        "Ctrl+Alt+Shift+Up: go up",
-    ),
-    (
-        CTRL_ALT | MOD_SHIFT,
-        VK_DOWN,
-        Command::Sideways(Side::Bottom),
-        "Ctrl+Alt+Shift+Down: go down",
-    ),
-    (CTRL_ALT, VK_OEM_4, Command::Back, "Ctrl+Alt+[: back"),
-    (CTRL_ALT, VK_OEM_6, Command::Forward, "Ctrl+Alt+]: forward"),
-    (
-        CTRL_ALT,
-        VK_RETURN,
-        Command::Focused,
-        "Ctrl+Alt+Enter: this window on its own, or go back",
-    ),
-    (
-        CTRL_ALT,
-        VK_NEXT,
-        Command::Tab(true),
-        "Ctrl+Alt+Page Down: next tab",
-    ),
-    (
-        CTRL_ALT,
-        VK_PRIOR,
-        Command::Tab(false),
-        "Ctrl+Alt+Page Up: previous tab",
-    ),
-];
 
 fn main() {
     // First, because the copy that puts windows back needs real pixels as well.
@@ -146,7 +82,9 @@ fn main() {
     // Before the manager looks at the windows, so that nothing they do in between is missed.
     watch_windows();
     let mut manager = Manager::new(owner);
-    register_keys(owner, &manager);
+    if let Some(text) = keys::register(owner) {
+        manager.tray().notice("Some shortcuts will not work", &text);
+    }
     std::thread::spawn(watch_wheel);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     run(&mut manager);
@@ -173,12 +111,13 @@ fn run(manager: &mut Manager) {
             match event {
                 Event::Command(Command::Quit) => return,
                 Event::Command(Command::Shortcuts) => {
-                    let keys = KEYS.map(|(.., text)| text).join("\n");
+                    let keys = keys::list();
                     let mouse = "Alt+scroll: zoom in and out\n\
                                  Drag a window to an edge: dock it\n\
                                  Drag a window to the middle of another: share its place, as tabs\n\
                                  Maximise a docked window: show it on its own, or go back\n\
-                                 Double-click the desktop: show it on its own";
+                                 Double-click the desktop: show it on its own\n\
+                                 Save this view, in the menu: give what you see a name";
                     say(&format!("{keys}\n\n{mouse}"));
                 }
                 event => manager.handle(event),
@@ -237,14 +176,14 @@ fn make_owner() -> HWND {
 unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match message {
         WM_HOTKEY => {
-            if let Some((.., command, _)) = KEYS.get(wp) {
-                events::push(Event::Command(*command));
+            if let Some(command) = keys::command(wp) {
+                events::push(Event::Command(command));
             }
         }
         WHEEL => events::push(Event::Wheel(wp != 0)),
         tray::MESSAGE => match lp as u32 {
             WM_LBUTTONUP => events::push(Event::Command(Command::Everything)),
-            WM_RBUTTONUP => tray::menu(w),
+            WM_RBUTTONUP => events::push(Event::Menu),
             _ => {}
         },
         WM_COMMAND => {
@@ -258,25 +197,12 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             events::end();
             rescue::restore(None);
         }
+        ask::MESSAGE => events::push(Event::Named),
         WM_CLOSE => events::push(Event::Command(Command::Quit)),
         m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => events::push(Event::TaskbarCreated),
         _ => return unsafe { DefWindowProcW(w, message, wp, lp) },
     }
     0
-}
-
-fn register_keys(owner: HWND, manager: &Manager) {
-    let mut taken = Vec::new();
-    for (id, (modifiers, key, _, text)) in KEYS.iter().enumerate() {
-        let modifiers = modifiers | MOD_NOREPEAT;
-        if unsafe { RegisterHotKey(owner, id as i32, modifiers, *key as u32) } == 0 {
-            taken.push(text.split(": ").next().unwrap_or(text));
-        }
-    }
-    if !taken.is_empty() {
-        let text = format!("Another app already uses {}.", taken.join(", "));
-        manager.tray().notice("Some shortcuts will not work", &text);
-    }
 }
 
 fn watch_windows() {

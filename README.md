@@ -33,11 +33,17 @@ The first time, nothing moves when it starts. After that, the layout you had com
 | Go sideways | Ctrl+Alt+Left or Right. Add Shift to Up or Down to go up or down |
 | Go back or forward | Ctrl+Alt+[ or ] |
 | Show one window on its own, or go back | Ctrl+Alt+Enter, or maximise it |
+| Give what you see a name, to come back to it | Saved views, then Save this view, in the menu of the icon by the clock |
+| Go to a saved view | Ctrl+Alt+1 to 9 for the first nine, or the menu |
 | Resize two neighbours | Drag the gap between them |
 
 Quit from the menu, and every window goes back to where it was. The same happens if fractalWM is killed, because a second copy of it waits for that.
 
 The layout comes back when you start fractalWM again, also after a restart of the PC. A window that is still open, or opens again, gets its place back if fractalWM is sure which one it was: the same program, with the same title, and no other window like it. Any other window floats. A window has to open while fractalWM runs, or be open when it starts, and it gets its place in the first 30 seconds only, so a window you are already using is never pulled away. A place that nobody comes back to is forgotten after 30 days.
+
+A saved view follows its window or space when that moves in the layout, and is gone when its last window closes or floats. Views come back with the layout.
+
+On many keyboards, Ctrl and Alt together are the same as Alt Gr, which types characters such as { and @. fractalWM leaves those alone, and a notice at the start says which shortcuts that costs you. The menu shows the ones for saved views that work.
 
 fractalWM keeps the layout in `%LOCALAPPDATA%\fractalWM\layouts.txt`, with the title and the program of each window in it. The file stays on your PC.
 
@@ -46,7 +52,6 @@ Windows has its own snapping, at the edges of the screen and with the Windows ke
 ## What it does not do yet
 
 - It works on the main monitor only. Windows on other monitors are left alone.
-- Saved views come next.
 - A layout belongs to the virtual desktop you made it on. fractalWM steps aside on the others.
 - Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
 

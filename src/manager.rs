@@ -6,15 +6,19 @@ use std::time::{Duration, Instant};
 use fractalwm::camera::Camera;
 use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, Tab, WindowId};
 use fractalwm::saved::{self, Board, Known};
-use fractalwm::scene::{Drop, Fit, GAP, Scene, drop_window, fit, float_home, float_place};
+use fractalwm::scene::{
+    Drop, Fit, GAP, Scene, drop_window, fit, float_home, float_place, keep_views,
+};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::ask;
 use crate::events::{self, Command, Event};
+use crate::keys;
 use crate::rescue::{self, Place, Places};
 use crate::stage::{Icon, Mark, Stage, set_pointer};
-use crate::tray::Tray;
+use crate::tray::{self, Tray, ViewItem};
 use crate::win;
 
 /// Below this a window is hard to work in, so it becomes a picture even if the app allows less.
@@ -134,6 +138,10 @@ pub struct Manager {
     others: Vec<Board>,
     saved_layouts: String,
     save_at: Option<Instant>,
+    /// How many saved views have a shortcut now.
+    view_keys: usize,
+    /// What was in view when the user asked to save it, while they type a name.
+    naming: Option<NodeId>,
     /// When to draw the tabs again, after a title changed.
     redraw: Option<Instant>,
     check_waiting: Option<Instant>,
@@ -180,6 +188,8 @@ impl Manager {
             others: Vec::new(),
             saved_layouts: String::new(),
             save_at: None,
+            view_keys: 0,
+            naming: None,
             redraw: None,
             check_waiting: None,
             recent: Vec::new(),
@@ -303,6 +313,25 @@ impl Manager {
                 self.tray.add();
                 self.stage.show_wallpaper();
             }
+            Event::Menu => {
+                let views = self.camera.views.iter().enumerate();
+                let views: Vec<_> = views
+                    .map(|(i, v)| ViewItem {
+                        name: v.name.clone(),
+                        shows: self.layout.shows(v.node),
+                        key: keys::view_key(i),
+                    })
+                    .collect();
+                tray::menu(self.tray.owner(), &views, self.is_active());
+            }
+            Event::Named => {
+                let name = ask::answer().and_then(|name| saved::view_name(&name));
+                let node = self.naming.filter(|&id| self.layout.has(id));
+                if let (Some(name), Some(node), None) = (name, node, &self.drag) {
+                    self.camera.save_view(&name, node);
+                    self.views_changed();
+                }
+            }
             Event::MouseMove => self.mouse_move(),
             Event::MouseLeave => {
                 if self.gap_drag.is_none() {
@@ -380,7 +409,24 @@ impl Manager {
                     }
                 });
             }
+            Command::ForgetView(i) => {
+                if i < self.camera.views.len() && self.drag.is_none() {
+                    self.camera.views.remove(i);
+                    self.views_changed();
+                }
+            }
             _ if !self.is_active() || self.drag.is_some() => {}
+            Command::View(i) => {
+                let view = self.camera.views.get(i).map(|v| v.node);
+                if let Some(node) = view.filter(|&id| self.layout.shows(id)) {
+                    self.look(|c, _| c.go(node));
+                }
+            }
+            Command::NameView => {
+                if ask::name(self.tray.owner(), self.name_of_view()) {
+                    self.naming = Some(self.camera.at());
+                }
+            }
             Command::Everything => self.look(|c, l| c.toggle(l.root(), l)),
             Command::Out => self.look(|c, l| c.step_out(l)),
             Command::In => {
@@ -408,6 +454,27 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// What to call what is in view, until the user types something better.
+    fn name_of_view(&self) -> String {
+        let at = self.layout.sole(self.camera.at());
+        if at == self.layout.root() {
+            return "Everything".into();
+        }
+        if at == self.layout.desktop() {
+            return "Desktop".into();
+        }
+        let window = self.layout.window_of(at);
+        window.map_or("Space".into(), win::title)
+    }
+
+    fn views_changed(&mut self) {
+        let count = self.camera.views.len();
+        if std::mem::replace(&mut self.view_keys, count) != count {
+            keys::register_views(self.tray.owner(), count);
+        }
+        self.save_at = Some(Instant::now() + Duration::from_secs(1));
     }
 
     /// The leaf that has the window in use. Floating windows are all on the Desktop.
@@ -1025,7 +1092,7 @@ impl Manager {
             self.draw_marks(false);
         }
         self.check_sizes = Some(Instant::now() + Duration::from_millis(250));
-        self.save_at = Some(Instant::now() + Duration::from_secs(1));
+        self.views_changed();
         if std::mem::take(&mut self.refocus) {
             self.focus_in_view();
         }
@@ -1268,11 +1335,15 @@ impl Manager {
                 return;
             }
             let oldest = win::today().saturating_sub(KEEP);
+            self.camera = Camera::new(&b.layout);
+            self.camera.views = b.views;
+            self.resume = Some(b.at).filter(|&at| at != b.layout.desktop());
+            let before = b.layout.clone();
             b.windows
                 .retain(|&w, k| k.day >= oldest || !b.layout.undock(w));
-            self.camera = Camera::new(&b.layout);
-            self.resume = Some(b.at).filter(|&at| at != b.layout.desktop());
+            self.camera.follow(&before, &b.layout);
             (self.layout, self.waiting) = (b.layout, b.windows);
+            self.views_changed();
         }
     }
 
@@ -1321,6 +1392,7 @@ impl Manager {
             monitor: win::monitor(),
             windows: windows.collect(),
             at: self.resume.unwrap_or(self.camera.at()),
+            views: self.camera.views.clone(),
             layout: self.layout.clone(),
         };
         let mut boards = self.others.clone();
@@ -1512,11 +1584,13 @@ impl Manager {
         d.rest = Some(rest);
         // Esc puts the window back where the drag began.
         let cancelled = (is.x - d.from.x).abs() < 2.0 && (is.y - d.from.y).abs() < 2.0;
+        let before = d.before.clone();
         (self.layout, self.camera) = match spot {
             _ if cancelled => d.before,
             None => d.before,
             Some(spot) => with_drop(&d, Some(spot)),
         };
+        keep_views((&before.0, &before.1), &self.layout, &mut self.camera, w);
         // Over a view without the Desktop, a window that floats stays where it is let go.
         let is_free = self.is_bare() || self.desktop_view().is_none();
         let stays = spot.is_none() && !was_docked && is_free;

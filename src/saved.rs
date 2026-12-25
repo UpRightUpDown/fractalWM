@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::str::{FromStr, Lines, Split};
 
+use crate::camera::View;
 use crate::layout::{Axis, Layout, NodeId, Shape, Tab, WindowId};
 
 const FIRST_LINE: &str = "fractalWM layouts 1";
@@ -15,6 +16,9 @@ const MAX_BOARDS: usize = 200;
 const MAX_DEPTH: usize = 32;
 /// In one stack or split.
 const MAX_CHILDREN: usize = 200;
+const MAX_VIEWS: usize = 100;
+/// The longest name of a view, in characters.
+pub const MAX_NAME: usize = 60;
 /// Saved windows get numbers from here down, which Windows never uses.
 const FIRST_WAITING: WindowId = -(1 << 40);
 
@@ -48,6 +52,7 @@ pub struct Board {
     pub layout: Layout,
     /// What the camera shows.
     pub at: NodeId,
+    pub views: Vec<View>,
     /// The windows in the layout. In a layout that was read, the numbers only stand for a window
     /// that is still to be found.
     pub windows: HashMap<WindowId, Known>,
@@ -62,6 +67,11 @@ pub fn write(boards: &[Board]) -> String {
             &["board", &b.desktop, &b.monitor, &at.to_string()],
         );
         write_shape(&mut out, 1.0, &b.layout.shape(), &b.windows);
+        for v in &b.views {
+            if let Some(node) = b.layout.index_of(v.node) {
+                line(&mut out, &["view", &node.to_string(), &v.name]);
+            }
+        }
     }
     out
 }
@@ -182,13 +192,38 @@ impl Reader<'_, '_> {
         let at = number(&mut parts)?;
         let (_, shape) = self.shape(0)?;
         let layout = Layout::from_shape(shape)?;
+        let views = self.views(&layout);
         Some(Board {
             desktop,
             monitor,
             at: if layout.has(at) { at } else { layout.root() },
             layout,
+            views,
             windows: std::mem::take(&mut self.windows),
         })
+    }
+
+    fn views(&mut self, layout: &Layout) -> Vec<View> {
+        let mut out: Vec<View> = Vec::new();
+        while let Some(line) = self
+            .lines
+            .clone()
+            .next()
+            .filter(|l| l.starts_with("view\t"))
+        {
+            self.lines.next();
+            let mut parts = line.split('\t');
+            parts.next();
+            let node = number(&mut parts).filter(|&id| layout.has(id));
+            let name = parts.next().and_then(|name| view_name(&plain(name)));
+            if let (Some(node), Some(name)) = (node, name)
+                && out.len() < MAX_VIEWS
+                && !out.iter().any(|v| v.name == name)
+            {
+                out.push(View { name, node });
+            }
+        }
+        out
     }
 
     fn shape(&mut self, depth: usize) -> Option<(f64, Shape)> {
@@ -248,6 +283,14 @@ impl Reader<'_, '_> {
             hidden: true,
         })
     }
+}
+
+/// A name as the menu can show it. None when nothing is left of it.
+pub fn view_name(text: &str) -> Option<String> {
+    let clean = text.replace(char::is_control, " ");
+    let name: String = clean.trim().chars().take(MAX_NAME).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 fn number<T: FromStr>(parts: &mut Split<char>) -> Option<T> {

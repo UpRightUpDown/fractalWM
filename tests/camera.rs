@@ -151,3 +151,43 @@ fn stepping_out_skips_levels_that_look_the_same() {
     c.step_in(&l, node(&l, B));
     assert_eq!(l.sole(c.at()), node(&l, B));
 }
+
+#[test]
+fn saved_views_follow_their_place_until_it_is_gone() {
+    let mut l = nested();
+    let mut c = Camera::new(&l);
+    let (a, b) = (node(&l, A), node(&l, B));
+    let row = l.parent(b).unwrap();
+    for (id, name) in [(l.root(), "All"), (row, "Row"), (a, "A"), (b, "B")] {
+        c.go(id);
+        c.save_view(name, c.at());
+    }
+    let nodes = |c: &Camera| -> Vec<_> { c.views.iter().map(|v| v.node).collect() };
+    let mut change = |c: &mut Camera, f: &dyn Fn(&mut Layout)| {
+        let before = l.clone();
+        f(&mut l);
+        c.follow(&before, &l);
+        l.clone()
+    };
+    // Around everything there is a new space now, and that is everything.
+    let l1 = change(&mut c, &|l| {
+        l.dock_beside_group(9, l.root(), Side::Top);
+    });
+    assert_eq!(nodes(&c), vec![l1.root(), row, a, b]);
+    // Minimising keeps a view.
+    change(&mut c, &|l| l.set_hidden(A, true));
+    assert_eq!(nodes(&c).len(), 4);
+    // The row was B and C. Without C it is only B.
+    change(&mut c, &|l| {
+        l.undock(C);
+    });
+    assert_eq!(nodes(&c), vec![l1.root(), b, a, b]);
+    change(&mut c, &|l| {
+        l.undock(B);
+    });
+    assert_eq!(nodes(&c), vec![l1.root(), a]);
+    // A name that is taken moves.
+    c.go(a);
+    c.save_view("All", c.at());
+    assert_eq!(nodes(&c), vec![a, a]);
+}

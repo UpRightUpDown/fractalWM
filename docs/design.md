@@ -7,6 +7,7 @@
 - **Desktop**: the one leaf that is always there. Windows that are not docked float on it.
 - **Tabs**: windows that share one place in the layout. One of them is in front.
 - **Camera**: which part of the layout fills the screen now.
+- **View**: a window or a space in the layout with a name, to go back to.
 - **Backdrop**: the window that fractalWM puts between the windows in use and the rest.
 - **Picture**: a live, shrunken view of a window, drawn on the backdrop.
 
@@ -22,7 +23,8 @@
 | `manager.rs` | Keeps the real windows in step with the layout |
 | `stage.rs` | The backdrop, the pictures and the outlines |
 | `rescue.rs` | Puts every window back, also after a kill |
-| `win.rs`, `events.rs`, `tray.rs`, `main.rs` | Calls to Windows, the event queue, the icon by the clock, and the main loop |
+| `keys.rs`, `tray.rs`, `ask.rs` | The shortcuts, the icon by the clock with its menu, and the window that asks for a name |
+| `win.rs`, `events.rs`, `main.rs` | Calls to Windows, the event queue, and the main loop |
 
 The first five know nothing about Windows and have ordinary tests. The rest is tested by `tests/app.rs`.
 
@@ -76,6 +78,7 @@ Pixels here are before display scaling.
 |---|---|
 | The windows | Shortcuts, in the menu |
 | Pictures of windows that don't fit | Float all windows, in the menu |
+| | Saved views, in the menu |
 | The icon by the clock | |
 | A row of tabs, only where windows share a place | |
 | The drop slot, only while dragging | |

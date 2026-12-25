@@ -1,6 +1,6 @@
 use fractalwm::camera::Camera;
 use fractalwm::layout::{Layout, NodeId, Rect, Side, WindowId};
-use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place};
+use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place, keep_views};
 
 const AREA: Rect = Rect {
     x: 100.0,
@@ -194,4 +194,26 @@ fn windows_that_share_a_place_get_a_row_of_tabs_above_them() {
     assert!(close(last, r(108.0 + 11.0 * 49.0, 58.0, 49.0, 30.0)));
     let tiny = Scene::new(&l, l.root(), r(0.0, 0.0, 400.0, 300.0), 1.0);
     assert!(tiny.strips.is_empty());
+}
+
+#[test]
+fn a_view_of_a_window_goes_along_when_the_window_is_dragged() {
+    let was = two();
+    let mut camera = Camera::new(&was);
+    camera.go(was.node_of(A).unwrap());
+    camera.save_view("A", camera.at());
+    camera.go(was.root());
+    let (mut l, mut c) = (was.clone(), camera.clone());
+    l.undock(A);
+    c.follow(&was, &l);
+    assert!(c.views.is_empty());
+    drop_window(&mut l, &mut c, A, Drop::Edge(Side::Right));
+    keep_views((&was, &camera), &l, &mut c, A);
+    assert_eq!(c.views[0].node, l.node_of(A).unwrap());
+    // Floating it ends the view.
+    let (mut l, mut c) = (was.clone(), camera.clone());
+    l.undock(A);
+    c.follow(&was, &l);
+    keep_views((&was, &camera), &l, &mut c, A);
+    assert!(c.views.is_empty());
 }
