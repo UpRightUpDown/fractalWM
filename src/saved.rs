@@ -14,7 +14,7 @@ use crate::layout::{Axis, Layout, NodeId, Shape, Tab, WindowId};
 const FIRST_LINE: &str = "fractalWM layouts 1";
 const MAX_BYTES: usize = 1 << 20;
 const MAX_BOARDS: usize = 200;
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 256;
 /// In one stack or split.
 const MAX_CHILDREN: usize = 200;
 const MAX_VIEWS: usize = 100;

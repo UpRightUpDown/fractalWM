@@ -32,6 +32,12 @@ impl Rect {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
 
+    /// The point in here that is nearest to another one.
+    pub fn nearest(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let x = x.min(self.right() - 1.0).max(self.x);
+        (x, y.min(self.bottom() - 1.0).max(self.y))
+    }
+
     pub fn intersects(&self, o: &Rect) -> bool {
         self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
     }

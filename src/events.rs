@@ -33,6 +33,8 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Command(Command),
+    /// The same, from the menu.
+    Picked(Command),
     /// Alt and the mouse wheel. True zooms in.
     Wheel(bool),
     /// One of the `EVENT_` constants, about a window, and the tick at which it happened.
@@ -51,8 +53,6 @@ pub enum Event {
     ScreenChanged,
     /// Someone changed one of the `SPI_` settings.
     Setting(u32),
-    /// Save the layouts now.
-    Save,
     /// Explorer restarted, so the tray icon is gone.
     TaskbarCreated,
 }
@@ -63,8 +63,12 @@ thread_local! {
 
 pub fn push(event: Event) {
     QUEUE.with_borrow_mut(|q| {
-        // Windows reports every step of a move. Only the last one matters.
-        if q.back() != Some(&event) {
+        // Windows reports every step of a move. Once is enough, because we look for ourselves.
+        let is_again = match (q.back(), event) {
+            (Some(Event::Window(kind, w, _)), Event::Window(k, v, _)) => (*kind, *w) == (k, v),
+            (last, event) => last == Some(&event),
+        };
+        if !is_again {
             q.push_back(event);
         }
     });

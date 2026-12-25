@@ -133,6 +133,8 @@ pub struct Shared {
     closed: Cell<Option<Instant>>,
     /// When to save the layouts.
     pub save_at: Cell<Option<Instant>>,
+    /// They changed, and nobody noted how they are now.
+    pub is_changed: Cell<bool>,
     /// The window that is dragged, when it is not a picture.
     pub held: Cell<Option<WindowId>>,
     /// How it was before fractalWM started.
@@ -149,6 +151,7 @@ impl Shared {
             tray,
             closed: Cell::new(None),
             save_at: Cell::new(None),
+            is_changed: Cell::new(false),
             held: Cell::new(None),
             snapping: Cell::new(snapping),
             places: RefCell::default(),
@@ -194,6 +197,7 @@ impl Shared {
     }
 
     pub fn save_soon(&self) {
+        self.is_changed.set(true);
         self.save_at
             .set(Some(Instant::now() + Duration::from_secs(1)));
     }
@@ -1628,7 +1632,9 @@ impl Screen {
     fn spot(&self) -> Option<Drop> {
         let (layout, camera) = self.drag.as_ref()?.rest.as_ref()?;
         let scene = Scene::new(layout, camera.at(), self.area, self.dpi);
-        scene.drop_at(layout, win::cursor())
+        // At an edge with a taskbar, the user drags the window onto that.
+        let point = Some(win::cursor()).filter(|&at| self.all.contains(at))?;
+        scene.drop_at(layout, self.area.nearest(point))
     }
 
     /// The user let go. Returns where the window came from when it goes back to another monitor.
@@ -1761,8 +1767,10 @@ impl Screen {
         self.adopt(w, window);
         self.drag = Some(d);
         if is_picture {
-            self.stage.capture(true);
+            // First show the backdrop, because only a window that shows gets the mouse and Esc.
             self.settle();
+            self.stage.capture(true);
+            self.focus_backdrop();
         }
     }
 

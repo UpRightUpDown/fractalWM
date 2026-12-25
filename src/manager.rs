@@ -40,7 +40,7 @@ pub struct Manager {
     /// How many saved views have a shortcut now.
     view_keys: usize,
     /// The monitor and the place there that the user is typing a name for.
-    naming: Option<(String, NodeId)>,
+    naming: Option<(String, String, NodeId)>,
     check_desktops: Option<Instant>,
     check_waiting: Option<Instant>,
     /// After a monitor came or went, Windows moves windows around for a while.
@@ -48,12 +48,14 @@ pub struct Manager {
     /// The icon by the clock is not there yet.
     check_tray: Option<Instant>,
     told_locked: bool,
-    /// The last save, for signing out, is done.
-    is_over: bool,
+    /// The user came to another virtual desktop, and it does not show yet.
+    is_arriving: bool,
+    /// The monitor that the menu was opened for.
+    menu_on: Option<String>,
     /// What fractalWM last told Windows.
     snapping: Option<Snapping>,
-    /// When it last took over a change that the user made to that.
-    took_snapping: Option<Instant>,
+    /// When it last took over a change that the user made to each part of that.
+    took_snapping: (Option<Instant>, Option<Instant>),
 }
 
 impl Manager {
@@ -80,9 +82,10 @@ impl Manager {
             check_windows: None,
             check_tray,
             told_locked: false,
-            is_over: false,
+            is_arriving: false,
+            menu_on: None,
             snapping: None,
-            took_snapping: None,
+            took_snapping: (None, None),
         };
         manager.desktop = manager.desktop_in_view().unwrap_or_default();
         for i in 0..manager.screens.len() {
@@ -142,26 +145,27 @@ impl Manager {
         }
         let (now, mut theirs) = (win::snapping(), self.shared.snapping.get());
         let held = self.snapping.unwrap_or(now);
-        if held != now {
-            // Both can change at once, with a message for each. After the first one fractalWM
-            // changes both back, so this takes over both.
-            if held.on != now.on {
-                theirs.on = now.on;
+        // Both can change at once, with a message for each. After the first one fractalWM changes
+        // both back, so that one takes over both, and the second one says nothing new.
+        let take = |theirs: &mut bool, now, held, is_it, took: &mut Option<Instant>| {
+            let is_done = took.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+            if now != held {
+                (*theirs, *took) = (now, Some(Instant::now()));
+            } else if is_it && !is_done {
+                // The user turned off what fractalWM had turned off already.
+                *theirs = now;
             }
-            if held.at_edges != now.at_edges {
-                theirs.at_edges = now.at_edges;
-            }
-            self.took_snapping = Some(Instant::now());
-        } else if self
-            .took_snapping
-            .is_none_or(|at| at.elapsed() > Duration::from_secs(1))
-        {
-            // The user turned off what fractalWM had turned off already.
-            match what {
-                SPI_SETWINARRANGING => theirs.on = now.on,
-                _ => theirs.at_edges = now.at_edges,
-            }
-        }
+        };
+        let (on, at_edges) = &mut self.took_snapping;
+        let is_on = what == SPI_SETWINARRANGING;
+        take(&mut theirs.on, now.on, held.on, is_on, on);
+        take(
+            &mut theirs.at_edges,
+            now.at_edges,
+            held.at_edges,
+            !is_on,
+            at_edges,
+        );
         self.shared.set_snapping(theirs);
         self.snapping = None;
         self.hold_snapping();
@@ -208,6 +212,9 @@ impl Manager {
             }
             if self.check_waiting.take_if(due).is_some() {
                 self.welcome();
+            }
+            if self.shared.is_changed.take() {
+                rescue::keep_layouts(Some(self.layouts()));
             }
             if self.shared.save_at.get().is_some_and(|at| at <= now) {
                 self.shared.save_at.set(None);
@@ -284,7 +291,15 @@ impl Manager {
 
     pub fn handle(&mut self, event: Event) {
         match event {
-            Event::Command(c) => self.command(c),
+            Event::Command(c) => self.command(self.active(), c),
+            Event::Picked(c) => {
+                let on = self.menu_on.take();
+                let i = self
+                    .screens
+                    .iter()
+                    .position(|s| Some(&s.name) == on.as_ref());
+                self.command(i.unwrap_or_else(|| self.active()), c);
+            }
             Event::Wheel(zoom_in) => {
                 if self.dragging().is_none() {
                     self.pointed().wheel(zoom_in);
@@ -293,7 +308,6 @@ impl Manager {
             Event::Window(kind, w, time) => self.window_event(kind, w, time),
             Event::ScreenChanged => self.monitors_changed(),
             Event::Setting(what) => self.setting_changed(what),
-            Event::Save => self.save_layouts(),
             Event::TaskbarCreated => {
                 self.check_tray = Some(Instant::now());
                 self.check_desktops = Some(Instant::now());
@@ -310,21 +324,27 @@ impl Manager {
                         key: keys::view_key(i),
                     })
                     .collect();
+                self.menu_on = Some(s.name.clone());
                 tray::menu(self.tray().owner(), &views, s.is_active());
                 let i = self.active();
                 self.screens[i].focus_in_view();
             }
             Event::Named => {
                 let name = ask::answer().and_then(|name| saved::view_name(&name));
-                let Some((name, (monitor, node))) = name.zip(self.naming.take()) else {
+                let Some((name, (desktop, monitor, node))) = name.zip(self.naming.take()) else {
                     return;
                 };
                 let mut screens = self.screens.iter_mut();
                 if let Some(s) = screens.find(|s| s.name == monitor)
-                    && s.desk.layout.has(node)
                     && s.drag.is_none()
+                    // The user can have gone to another virtual desktop before the answer.
+                    && let Some(desk) = match desktop == self.desktop {
+                        true => Some(&mut s.desk),
+                        false => s.desks.get_mut(&desktop),
+                    }
+                    && desk.layout.has(node)
                 {
-                    s.desk.camera.save_view(&name, node);
+                    desk.camera.save_view(&name, node);
                     self.shared.save_soon();
                 }
             }
@@ -351,8 +371,9 @@ impl Manager {
         }
     }
 
-    fn command(&mut self, command: Command) {
-        let (i, is_dragging) = (self.active(), self.dragging().is_some());
+    /// Do what the user asked for on one of the monitors.
+    fn command(&mut self, i: usize, command: Command) {
+        let is_dragging = self.dragging().is_some();
         let s = &mut self.screens[i];
         match command {
             Command::FloatAll => {
@@ -374,7 +395,8 @@ impl Manager {
             _ if !s.is_active() || is_dragging => {}
             Command::NameView => {
                 if ask::name(self.shared.tray.owner(), s.name_of_view()) {
-                    self.naming = Some((s.name.clone(), s.desk.camera.at()));
+                    let at = s.desk.camera.at();
+                    self.naming = Some((self.desktop.clone(), s.name.clone(), at));
                 }
             }
             command => self.screens[i].command(command),
@@ -452,8 +474,13 @@ impl Manager {
 
     fn add(&mut self, w: WindowId) {
         self.fetch(w);
+        // One that shows on every virtual desktop can still be past the edge of the screen, because
+        // the Desktop was on its own on the one that the user left.
+        let has = |s: &Screen| s.desks.values().any(|desk| desk.windows.contains_key(&w));
+        let known = self.screens.iter().position(has);
         if self.holding(w).is_some()
-            || !win::is_app_window(w)
+            || !win::is_app_window_anywhere(w)
+            || known.is_none() && !win::is_app_window(w)
             || win::is_locked(w)
             || self.desktops.is_current(w) == Some(false)
         {
@@ -468,7 +495,9 @@ impl Manager {
                 return;
             }
         }
-        let Some(i) = self.under(w) else { return };
+        let Some(i) = self.under(w).or(known) else {
+            return;
+        };
         // It may have come here from another virtual desktop. One that shows on all of them has a
         // place on each.
         let is_everywhere = self.desktops.id_of(w).is_none();
@@ -477,7 +506,10 @@ impl Manager {
             Some(window) => {
                 self.screens[i].adopt(w, window);
                 self.screens.iter().for_each(Screen::save_places);
-                self.screens[i].show(true);
+                // On arrival it may have a place here, and everything shows at once.
+                if !self.is_arriving {
+                    self.screens[i].show(true);
+                }
             }
             None => self.screens[i].add(w),
         }
@@ -728,7 +760,9 @@ impl Manager {
             }
             s.desks.insert(from.clone(), old);
         }
+        self.is_arriving = true;
         self.add_all();
+        self.is_arriving = false;
         // The ones that show on every desktop.
         self.reunite(false);
         self.screens.iter_mut().for_each(Screen::arrive);
@@ -778,7 +812,15 @@ impl Manager {
         if waiting.is_empty() {
             return changed;
         }
-        let (mut open, mut fresh) = (Vec::new(), Vec::new());
+        let (mut open, mut fresh, mut all) = (Vec::new(), HashSet::new(), Vec::new());
+        if alike {
+            let desks = self
+                .screens
+                .iter()
+                .flat_map(|s| s.desks.values().chain([&s.desk]));
+            let windows = desks.flat_map(|desk| &desk.windows);
+            all.extend(windows.map(|(&w, window)| now_known(w, window)));
+        }
         for s in &self.screens {
             for (&w, window) in &s.desk.windows {
                 if s.desk.layout.node_of(w).is_some() || self.desktops.is_current(w) == Some(false)
@@ -787,15 +829,17 @@ impl Manager {
                 }
                 let known = now_known(w, window);
                 if alike && window.fresh.is_some_and(|at| at.elapsed() < FRESH) {
-                    fresh.push(known.clone());
+                    fresh.insert(w);
                 }
                 open.push(known);
             }
         }
         // A window that never closed is certainly the same, however long it has been open.
         let mut found = saved::same(&waiting, &open);
-        for (id, w) in saved::pair(&waiting, &fresh) {
-            if !found.iter().any(|(i, o)| *i == id || *o == w) {
+        // Another one is found by its looks, so nothing that is open may look like it. It has to be
+        // new as well, because the user may have put the others where they are.
+        for (id, w) in saved::pair(&waiting, &all) {
+            if fresh.contains(&w) && !found.iter().any(|(i, o)| *i == id || *o == w) {
                 found.push((id, w));
             }
         }
@@ -829,14 +873,8 @@ impl Manager {
         changed
     }
 
-    /// The user is signing out. Nothing that happened since counts, so this is the layout as it was.
-    pub fn save_at_the_end(&mut self) {
-        if !std::mem::replace(&mut self.is_over, true) {
-            self.save_layouts();
-        }
-    }
-
-    fn save_layouts(&mut self) {
+    /// All layouts, as text.
+    fn layouts(&self) -> String {
         let mut boards = self.others.clone();
         for s in &self.screens {
             boards.push(s.desk.board(&self.desktop, &s.name));
@@ -845,12 +883,18 @@ impl Manager {
         }
         boards.retain(|b| !b.windows.is_empty());
         boards.sort_by(|a, b| (&a.desktop, &a.monitor).cmp(&(&b.desktop, &b.monitor)));
-        let text = saved::write(&boards);
+        saved::write(&boards)
+    }
+
+    fn save_layouts(&mut self) {
+        let text = self.layouts();
         if text == self.saved_layouts {
             self.unsaved = 0;
+            rescue::keep_layouts(None);
         } else if rescue::store_layouts(&text).is_ok() {
             self.saved_layouts = text;
             self.unsaved = 0;
+            rescue::keep_layouts(None);
         } else {
             self.unsaved += 1;
             self.shared.save_soon();

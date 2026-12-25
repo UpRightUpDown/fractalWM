@@ -655,6 +655,27 @@ fn layouts_come_back() {
     let floats = other.edges();
     sleep(Duration::from_millis(1200));
     assert!(is_near(other.edges(), floats) && is_first(a));
+    // Two that look like it, and one of them was put where it is by the user. Neither is certain.
+    let twins = std::cell::OnceCell::new();
+    app.hold_up(|| {
+        let _ = twins.set(open(desktop, vec![("Window 1".into(), place); 2]));
+    });
+    let twins = twins.into_inner().unwrap();
+    sleep(Duration::from_millis(600));
+    let events = [
+        EVENT_SYSTEM_MOVESIZESTART,
+        EVENT_SYSTEM_MOVESIZEEND,
+        EVENT_OBJECT_NAMECHANGE,
+    ];
+    for event in events {
+        twins[0].tell(event);
+    }
+    sleep(Duration::from_millis(1200));
+    assert!(is_first(a) && twins.iter().all(|w| is_near(w.edges(), floats)));
+    for w in twins {
+        unsafe { PostMessageW(w.h(), WM_CLOSE, 0, 0) };
+    }
+    sleep(Duration::from_millis(500));
     let b = open(desktop, vec![("Window 1".into(), place)])[0];
     wait_until("the second to be back", || is_first(b) && is_second(a));
 
@@ -1028,6 +1049,19 @@ fn every_monitor_has_its_own_layout() {
     wait_until("it to be lower", || fills_two(bottom - 200));
     app.quit();
     wait_until("each to be back once more", is_back);
+
+    // With a taskbar at an edge, the pointer ends up on that.
+    let app = app.start_again();
+    app.pretend(&one.replace(" 1\n", " 1 40\n"));
+    changed();
+    app.pick(FLOAT_ALL);
+    wait_until("both to float below the bar", is_back);
+    sleep(Duration::from_millis(600));
+    a.drag_to_the_left_edge();
+    wait_until("it to dock below the bar", || {
+        let [l, t, ..] = a.edges();
+        l - left < 30 && (40..70).contains(&(t - top))
+    });
 }
 
 /// What to pretend for a window that Windows shows on every virtual desktop.
@@ -1105,6 +1139,18 @@ fn every_virtual_desktop_has_its_own_layout() {
     });
     go(&app, 1, &[a, b]);
     wait_until("both on the first", both);
+    // While the Desktop is on its own, it is past the edge of the screen. It has to come back.
+    app.show_the_desktop();
+    wait_until("it to be away", || everywhere.edges()[0] > right);
+    go(&app, 2, &[c]);
+    wait_until("it to float on the second", || {
+        let [l, _, r, _] = everywhere.edges();
+        is_docked(c) && l > left + 60 && r < right
+    });
+    go(&app, 1, &[a, b]);
+    sleep(Duration::from_millis(600));
+    app.press(EVERYTHING);
+    wait_until("both on the first again", both);
     app.pick(FLOAT_ALL);
     wait_until("both to float", || !is_shown());
     // The layout of the empty desktop doesn't come along to one where nothing is docked.

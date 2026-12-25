@@ -406,12 +406,16 @@ fn is_on_a_monitor(w: WindowId) -> bool {
 
 /// A normal app window, which fractalWM may arrange.
 pub fn is_app_window(w: WindowId) -> bool {
+    is_app_window_anywhere(w) && is_on_a_monitor(w)
+}
+
+/// The same, also past the edge of the screen.
+pub fn is_app_window_anywhere(w: WindowId) -> bool {
     is_visible(w)
         && !is_minimised(w)
         && owner(w) == 0
         && ex_style(w) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST) == 0
         && process(w) != unsafe { GetCurrentProcessId() }
-        && is_on_a_monitor(w)
         && !is_cloaked(w)
         && !title(w).is_empty()
         && !is_shell(w)
@@ -674,11 +678,17 @@ mod pretend {
                 return None;
             };
             let n: Vec<f64> = numbers.iter().filter_map(|n| n.parse().ok()).collect();
-            let &[x, y, w, h, dpi] = n.as_slice() else {
+            let &[x, y, w, h, dpi, ref bar @ ..] = n.as_slice() else {
                 return None;
             };
             let (name, all) = (name.clone(), Rect { x, y, w, h });
-            let area = all;
+            // A taskbar at the top.
+            let bar = bar.first().unwrap_or(&0.0);
+            let area = Rect {
+                y: y + bar,
+                h: h - bar,
+                ..all
+            };
             (kind == "monitor").then_some(Monitor {
                 name,
                 all,

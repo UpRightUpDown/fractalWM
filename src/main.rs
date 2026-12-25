@@ -116,14 +116,13 @@ fn run(manager: &mut Manager) {
             }
         }
         if events::has_ended() {
-            manager.save_at_the_end();
             unsafe { WaitMessage() };
             continue;
         }
         while let Some(event) = events::next() {
             match event {
-                Event::Command(Command::Quit) => return,
-                Event::Command(Command::Shortcuts) => {
+                Event::Command(Command::Quit) | Event::Picked(Command::Quit) => return,
+                Event::Picked(Command::Shortcuts) => {
                     let keys = keys::list();
                     let mouse = "Alt+scroll: zoom in and out\n\
                                  Drag a window to an edge: dock it\n\
@@ -218,7 +217,7 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         },
         WM_COMMAND => {
             if let Some(command) = tray::command(wp & 0xffff) {
-                events::push(Event::Command(command));
+                events::push(Event::Picked(command));
             }
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
@@ -227,14 +226,11 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             }
             events::push(Event::ScreenChanged);
         }
-        // The user may be about to sign out.
-        WM_QUERYENDSESSION => {
-            events::push(Event::Save);
-            return 1;
-        }
-        // The user is signing out. Windows closes the apps itself.
+        // The user is signing out. Windows closes the apps itself, and can end fractalWM as soon as
+        // this returns.
         WM_ENDSESSION if wp != 0 => {
             events::end();
+            rescue::store_kept_layouts();
             rescue::restore(None);
         }
         ask::MESSAGE => events::push(Event::Named),

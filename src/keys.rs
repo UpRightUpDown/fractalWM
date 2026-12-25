@@ -137,6 +137,9 @@ pub fn register(owner: HWND) -> Option<String> {
         }
     }
     register_views(owner, 0);
+    let digits = (0..DIGITS).filter(|&i| types_something(digit(i)));
+    let digits: Vec<_> = digits.map(|i| format!("Ctrl+Alt+{}", i + 1)).collect();
+    typing.extend(digits.iter().map(String::as_str));
     let mut out = Vec::new();
     if !taken.is_empty() {
         out.push(format!("Another app already uses {}.", taken.join(", ")));

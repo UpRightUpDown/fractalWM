@@ -8,6 +8,7 @@ use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::null;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{env, fs, io};
 
@@ -74,7 +75,14 @@ impl Place {
         if from == to {
             return *self;
         }
-        let normal = float_place(win::from_rect(normal), from.1, to.1).0;
+        // This counts from the work area, and not from the corner of the monitor.
+        let normal = win::from_rect(normal);
+        let normal = Rect {
+            x: normal.x + from.1.x - from.0.x,
+            y: normal.y + from.1.y - from.0.y,
+            ..normal
+        };
+        let normal = float_place(normal, from.1, to.1).0;
         Place {
             maximised: self.maximised,
             ..Place::at(w, win::to_rect(normal))
@@ -162,6 +170,21 @@ fn store(name: &str, text: &str, survives_power_cut: bool) -> io::Result<()> {
 
 pub fn store_layouts(text: &str) -> io::Result<()> {
     store(LAYOUTS, text, true)
+}
+
+/// The layouts as they are now, while the file still has older ones.
+static KEPT: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn keep_layouts(text: Option<String>) {
+    *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = text;
+}
+
+/// There is no time left to wait until it is quiet.
+pub fn store_kept_layouts() {
+    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(text) = kept {
+        let _ = patiently(10, || store_layouts(&text));
+    }
 }
 
 /// The saved layouts. A file that can't be read or used is kept aside, because the next save would
