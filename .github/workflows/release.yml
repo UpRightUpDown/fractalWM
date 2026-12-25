@@ -23,7 +23,7 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       # The very file that passed the checks.
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: installer
       - run: |

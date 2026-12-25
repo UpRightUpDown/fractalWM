@@ -15,7 +15,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -25,7 +25,7 @@ jobs:
       - run: cargo build --release --locked
       - run: iscc /Qp installer\fractalwm.iss
       - run: installer\test.ps1 (Get-Item target\installer\*.exe).FullName
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: installer
           path: target/installer/*.exe
