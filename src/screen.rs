@@ -165,7 +165,10 @@ impl Shared {
         if self.saved.borrow().as_ref() == Some(&all) {
             return;
         }
-        if rescue::save(&all, self.snapping).is_ok() {
+        // Nothing may move before this is saved, so it is worth a short wait. Not each time, when
+        // it never works.
+        let tries = if self.told_unsaved.get() { 1 } else { 10 };
+        if rescue::patiently(tries, || rescue::save(&all, self.snapping)).is_ok() {
             self.saved.replace(Some(all));
         } else {
             self.tell_unsaved();
@@ -180,7 +183,7 @@ impl Shared {
         }
     }
 
-    fn save_soon(&self) {
+    pub fn save_soon(&self) {
         self.save_at
             .set(Some(Instant::now() + Duration::from_secs(1)));
     }
@@ -541,6 +544,8 @@ impl Screen {
 
     /// Move the camera, then show the result and give focus to something in view.
     pub fn look(&mut self, f: impl FnOnce(&mut Camera, &Layout)) {
+        // This is newer than what a window asked for by coming to the front.
+        self.reveal = None;
         let before = self.desk.camera.at();
         f(&mut self.desk.camera, &self.desk.layout);
         if self.desk.camera.at() != before {
@@ -746,6 +751,7 @@ impl Screen {
 
     /// Bring a tab to the front of the ones it shares a place with.
     fn select(&mut self, w: WindowId) {
+        self.reveal = None;
         self.claim = true;
         self.desk.used(w);
         self.desk.layout.bring(w);

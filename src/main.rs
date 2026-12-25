@@ -7,6 +7,7 @@ mod manager;
 mod rescue;
 mod screen;
 mod stage;
+mod startup;
 mod tray;
 mod win;
 

@@ -4,6 +4,7 @@
 #![cfg(windows)]
 
 use std::mem::{size_of, zeroed};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
@@ -15,6 +16,7 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
@@ -29,6 +31,7 @@ const NEXT_TAB: usize = 10;
 const FIRST_VIEW: usize = 100;
 /// Its number in the menu of the icon by the clock.
 const FLOAT_ALL: usize = 6;
+const SIGN_IN: usize = 8;
 const NAME_VIEW: usize = 3000;
 const FORGET_FIRST_VIEW: usize = 2000;
 const DESKTOP: &str = "fractalWM-test";
@@ -67,6 +70,8 @@ impl Win {
 
     fn tell(self, event: u32) {
         unsafe { NotifyWinEvent(event, self.h(), OBJID_WINDOW, 0) };
+        // Windows passes this on later than a message, so a shortcut right after it would be first.
+        sleep(Duration::from_millis(100));
     }
 
     fn drag_to_the_left_edge(self) {
@@ -204,6 +209,12 @@ fn desktop() -> (MutexGuard<'static, ()>, usize, Edges) {
     }
 }
 
+/// Stands in for the key where Windows keeps what starts at sign-in, so that the real one is left
+/// alone.
+fn registry() -> String {
+    format!("Software\\fractalWM-test-{}", std::process::id())
+}
+
 struct App {
     process: HANDLE,
     folder: PathBuf,
@@ -221,6 +232,7 @@ impl App {
         // The copy that watches for a kill inherits this too.
         unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
         unsafe { std::env::set_var("FRACTALWM_PRETEND", folder.join("pretend.txt")) };
+        unsafe { std::env::set_var("FRACTALWM_REGISTRY", registry()) };
         std::fs::write(folder.join("pretend.txt"), pretend).unwrap();
         let mut command = wide(&format!("\"{}\"", env!("CARGO_BIN_EXE_fractalwm")));
         let mut desktop = wide(DESKTOP);
@@ -328,6 +340,7 @@ impl Drop for App {
         }
         unsafe { CloseHandle(self.process) };
         let _ = std::fs::remove_dir_all(&self.folder);
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&registry()).as_ptr()) };
     }
 }
 
@@ -616,6 +629,7 @@ fn windows_share_a_place_as_tabs() {
     wait_until("the tabs to fill the screen", || {
         a.edges()[2] == right && a.edges()[1] - top > 30
     });
+    sleep(Duration::from_millis(500));
     app.press(NEXT_TAB);
     wait_until("the second tab there", || shows_alone(b, a));
     // The pointer is in the top left corner, which is on the first tab.
@@ -653,6 +667,13 @@ fn a_view_with_a_name_is_there_after_a_restart() {
     app.press(FOCUSED);
     wait_until("it to fill the screen", || fills(a));
 
+    // Something that scans files can have this one open, and then Windows doesn't let it change.
+    wait_until("the layout to be saved", || app.layouts().exists());
+    let scan = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(app.layouts())
+        .unwrap();
     app.pick(NAME_VIEW);
     let ask = || Win(unsafe { FindWindowW(null(), wide("Save this view").as_ptr()) } as isize);
     wait_until("the question", || ask().0 != 0);
@@ -673,7 +694,12 @@ fn a_view_with_a_name_is_there_after_a_restart() {
     wait_until("the view", || fills(a));
     app.press(EVERYTHING);
     wait_until("everything once more", is_half);
+    let scan = std::thread::spawn(move || {
+        sleep(Duration::from_millis(600));
+        drop(scan);
+    });
     app.quit();
+    scan.join().unwrap();
     assert!(
         std::fs::read_to_string(app.layouts())
             .unwrap()
@@ -694,6 +720,7 @@ fn a_view_with_a_name_is_there_after_a_restart() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "a release can't pretend")]
 fn every_monitor_has_its_own_layout() {
     let (_one, desktop, [left, top, right, bottom]) = desktop();
     let (width, height) = ((right - left) / 2, bottom - top);
@@ -782,6 +809,7 @@ fn cloak(w: Win, on: bool) {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "a release can't pretend")]
 fn every_virtual_desktop_has_its_own_layout() {
     let (_one, desktop, [left, _, right, _]) = desktop();
     let windows = open_windows(
@@ -860,5 +888,97 @@ fn every_virtual_desktop_has_its_own_layout() {
     wait_until("the others to be back", || {
         is_docked(a) && c.edges()[0] - left > 60
     });
+    app.quit();
+}
+
+const STARTS: &str = "Run";
+const SWITCHED_OFF: &str = "Explorer\\StartupApproved\\Run";
+
+fn read_value(key: &str) -> Option<Vec<u8>> {
+    let key = wide(&format!("{}\\{key}", registry()));
+    let (mut data, mut size) = (vec![0u8; 1024], 1024);
+    let failed = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            wide("fractalWM").as_ptr(),
+            RRF_RT_ANY,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    data.truncate(size as usize);
+    (failed == 0).then_some(data)
+}
+
+fn write_value(key: &str, kind: REG_VALUE_TYPE, data: &[u8]) {
+    let key = wide(&format!("{}\\{key}", registry()));
+    let failed = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            wide("fractalWM").as_ptr(),
+            kind,
+            data.as_ptr().cast(),
+            data.len() as u32,
+        )
+    };
+    assert_eq!(failed, 0);
+}
+
+/// Open the menu of the icon by the clock, and look for the tick.
+fn starts_at_sign_in() -> bool {
+    let owner = find("fractalWM.Owner").h();
+    let menu = || unsafe {
+        let w = FindWindowW(wide("#32768").as_ptr(), null());
+        (IsWindowVisible(w) != 0).then_some(w)
+    };
+    unsafe {
+        PostMessageW(owner, WM_APP + 1, 0, WM_RBUTTONUP as isize);
+        wait_until("the menu", || menu().is_some());
+        let items = SendMessageW(menu().unwrap(), MN_GETHMENU, 0, 0) as HMENU;
+        let state = GetMenuState(items, SIGN_IN as u32, MF_BYCOMMAND);
+        assert_ne!(state, u32::MAX, "the item is not in the menu");
+        PostMessageW(owner, WM_CANCELMODE, 0, 0);
+        wait_until("the menu to go", || menu().is_none());
+        state & MF_CHECKED != 0
+    }
+}
+
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "a release can't pretend")]
+fn it_starts_at_sign_in_only_when_asked() {
+    let _one = desktop();
+    let app = App::start();
+    let text = |s: &str| -> Vec<u8> { wide(s).iter().flat_map(|c| c.to_le_bytes()).collect() };
+    let this = text(&format!("\"{}\"", env!("CARGO_BIN_EXE_fractalwm")));
+    let is_set = || read_value(STARTS).as_ref() == Some(&this);
+    assert!(!starts_at_sign_in());
+    assert_eq!(read_value(STARTS), None);
+
+    // On a new account the key is not there yet, and neither is it here.
+    app.pick(SIGN_IN);
+    wait_until("it to be on", is_set);
+    assert!(starts_at_sign_in());
+
+    // Task Manager switches it off with a mark of its own.
+    let mut mark = [0u8; 12];
+    mark[0] = 3;
+    write_value(SWITCHED_OFF, REG_BINARY, &mark);
+    assert!(!starts_at_sign_in());
+    app.pick(SIGN_IN);
+    wait_until("the mark to go", || read_value(SWITCHED_OFF).is_none());
+    wait_until("it to be on again", is_set);
+    assert!(starts_at_sign_in());
+
+    app.pick(SIGN_IN);
+    wait_until("it to be off", || read_value(STARTS).is_none());
+
+    // The program was somewhere else before.
+    write_value(STARTS, REG_SZ, &text("\"C:\\Old\\fractalwm.exe\""));
+    assert!(!starts_at_sign_in());
+    app.pick(SIGN_IN);
+    wait_until("it to start from here", is_set);
     app.quit();
 }

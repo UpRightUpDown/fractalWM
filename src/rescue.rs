@@ -137,11 +137,27 @@ pub fn store(name: &str, text: &str) -> io::Result<()> {
 }
 
 pub fn stored(name: &str) -> String {
-    fs::read_to_string(folder().join(name)).unwrap_or_default()
+    let file = folder().join(name);
+    patiently(100, || fs::read_to_string(&file)).unwrap_or_default()
+}
+
+/// Try more often, 20 ms apart. Something that scans files can have ours open for a moment, and
+/// Windows refuses to change it then.
+pub fn patiently<T>(tries: u32, act: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    use io::ErrorKind::{InvalidData, NotFound};
+    for _ in 1..tries {
+        match act() {
+            Err(e) if !matches!(e.kind(), NotFound | InvalidData) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+    act()
 }
 
 fn load() -> Option<(u32, Places, bool)> {
-    let text = fs::read_to_string(file()).ok()?;
+    let text = patiently(100, || fs::read_to_string(file())).ok()?;
     let mut lines = text.lines();
     let (writer, snapping) = lines.next()?.split_once(' ')?;
     let places = lines
@@ -185,7 +201,7 @@ pub fn put_back(places: &Places, snapping: bool) {
         apply();
     }
     win::set_snapping(snapping);
-    let _ = fs::remove_file(file());
+    let _ = patiently(100, || fs::remove_file(file()));
 }
 
 /// Start the copy that waits for this one to end.

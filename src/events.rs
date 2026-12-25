@@ -25,6 +25,8 @@ pub enum Command {
     ForgetView(usize),
     FloatAll,
     Shortcuts,
+    /// Start when the user signs in, or stop doing that.
+    SignIn,
     Quit,
 }
 

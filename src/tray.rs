@@ -11,11 +11,12 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events::Command;
+use crate::startup;
 use crate::win::wide;
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
-const MENU: [Option<(&str, Command)>; 9] = [
+const MENU: [Option<(&str, Command)>; 10] = [
     Some(("Show everything\tCtrl+Alt+Space", Command::Everything)),
     Some(("This window on its own\tCtrl+Alt+Enter", Command::Focused)),
     Some(("Back\tCtrl+Alt+[", Command::Back)),
@@ -23,6 +24,7 @@ const MENU: [Option<(&str, Command)>; 9] = [
     None,
     Some(("Float all windows", Command::FloatAll)),
     Some(("Keyboard shortcuts", Command::Shortcuts)),
+    Some(("Start when I sign in", Command::SignIn)),
     None,
     Some(("Quit fractalWM", Command::Quit)),
 ];
@@ -112,8 +114,12 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
             if i == VIEWS_AT {
                 add_views(menu, views, is_active);
             }
+            let tick = match item {
+                Some((_, Command::SignIn)) if startup::is_on() => MF_CHECKED,
+                _ => MF_UNCHECKED,
+            };
             match item {
-                Some((text, _)) => AppendMenuW(menu, MF_STRING, i + 1, wide(text).as_ptr()),
+                Some((text, _)) => AppendMenuW(menu, MF_STRING | tick, i + 1, wide(text).as_ptr()),
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, null()),
             };
         }

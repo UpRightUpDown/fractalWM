@@ -15,6 +15,7 @@ use crate::events::{self, Command, Event};
 use crate::keys;
 use crate::rescue;
 use crate::screen::{Came, Desk, Screen, Shared, is_forgotten, now_known, top_owner};
+use crate::startup;
 use crate::tray::{self, Tray, ViewItem};
 use crate::win;
 
@@ -32,6 +33,8 @@ pub struct Manager {
     /// Saved layouts of virtual desktops that were not shown yet, and of monitors that are away.
     others: Vec<Board>,
     saved_layouts: String,
+    /// How many times in a row that failed.
+    unsaved: u32,
     /// The monitor that has the window that was used last.
     last: usize,
     /// How many saved views have a shortcut now.
@@ -58,6 +61,7 @@ impl Manager {
             desktop: String::new(),
             others,
             saved_layouts: String::new(),
+            unsaved: 0,
             last: 0,
             view_keys: 0,
             naming: None,
@@ -93,6 +97,14 @@ impl Manager {
         self.call_off_drags();
         self.save_layouts();
         rescue::put_back(&self.shared.places(), self.shared.snapping);
+        // The last chance, so it is worth a wait. The windows are back already.
+        for _ in 0..60 {
+            if self.unsaved == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            self.save_layouts();
+        }
         self.screens.clear();
     }
 
@@ -241,7 +253,7 @@ impl Manager {
                     && s.drag.is_none()
                 {
                     s.desk.camera.save_view(&name, node);
-                    self.save_soon();
+                    self.shared.save_soon();
                 }
             }
             Event::MouseMove => self.pointed().mouse_move(),
@@ -278,7 +290,13 @@ impl Manager {
             Command::ForgetView(i) => {
                 if i < s.desk.camera.views.len() && s.drag.is_none() {
                     s.desk.camera.views.remove(i);
-                    self.save_soon();
+                    self.shared.save_soon();
+                }
+            }
+            Command::SignIn => {
+                if let Err(e) = startup::turn(!startup::is_on()) {
+                    let title = "\"Start when I sign in\" did not change";
+                    self.tray().notice(title, &e.to_string());
                 }
             }
             _ if !s.is_active() || is_dragging => {}
@@ -291,11 +309,6 @@ impl Manager {
         }
     }
 
-    fn save_soon(&self) {
-        let soon = Instant::now() + Duration::from_secs(1);
-        self.shared.save_at.set(Some(soon));
-    }
-
     fn window_event(&mut self, kind: u32, w: WindowId) {
         if self.screens.iter().any(|s| s.stage.owns(w)) {
             return;
@@ -306,6 +319,11 @@ impl Manager {
                 // Some apps show their window before it has a title, which hid it from us then.
                 self.add(w);
                 let Some(i) = self.holding(w) else { return };
+                // Windows tells late. By now the user may be in another window.
+                let now = top_owner(win::foreground());
+                if now != 0 && now != w {
+                    return;
+                }
                 self.last = i;
                 self.screens.iter_mut().for_each(|s| s.reveal = None);
                 let is_dragging = self.dragging().is_some();
@@ -405,7 +423,7 @@ impl Manager {
         if let Some(window) = desks.find_map(|desk| take_out(desk, w)) {
             window.put_back(w);
             self.screens.iter().for_each(Screen::save_places);
-            self.save_soon();
+            self.shared.save_soon();
         }
     }
 
@@ -699,12 +717,16 @@ impl Manager {
         boards.sort_by(|a, b| (&a.desktop, &a.monitor).cmp(&(&b.desktop, &b.monitor)));
         let text = saved::write(&boards);
         if text == self.saved_layouts {
-            return;
-        }
-        if rescue::store(rescue::LAYOUTS, &text).is_ok() {
+            self.unsaved = 0;
+        } else if rescue::store(rescue::LAYOUTS, &text).is_ok() {
             self.saved_layouts = text;
+            self.unsaved = 0;
         } else {
-            self.shared.tell_unsaved();
+            self.unsaved += 1;
+            self.shared.save_soon();
+            if self.unsaved == 5 {
+                self.shared.tell_unsaved();
+            }
         }
     }
 }

@@ -36,6 +36,7 @@ The first time, nothing moves when it starts. After that, the layout you had com
 | Give what you see a name, to come back to it | Saved views, then Save this view, in the menu of the icon by the clock |
 | Go to a saved view | Ctrl+Alt+1 to 9 for the first nine, or the menu |
 | Resize two neighbours | Drag the gap between them |
+| Start fractalWM when you sign in, or stop that | Start when I sign in, in the menu. It is off at first |
 
 Every monitor has its own layout, and so does every virtual desktop. Drag a window to another monitor to dock it there. Shortcuts are for the monitor with the window in use. When you unplug a monitor, its windows float on the ones that are left, and they go back to their places when you plug it in again.
 

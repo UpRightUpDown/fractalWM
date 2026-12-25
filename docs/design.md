@@ -25,9 +25,10 @@
 | `stage.rs` | The backdrop, the pictures and the outlines |
 | `rescue.rs` | Puts every window back, also after a kill |
 | `keys.rs`, `tray.rs`, `ask.rs` | The shortcuts, the icon by the clock with its menu, and the window that asks for a name |
+| `startup.rs` | Starting when the user signs in |
 | `win.rs`, `events.rs`, `main.rs` | Calls to Windows, the event queue, and the main loop |
 
-The first five know nothing about Windows and have ordinary tests. The rest is tested by `tests/app.rs`. It can't plug in a monitor or make a virtual desktop, so a debug build can be told to pretend, with `mod pretend` in `win.rs`. A release does not have that.
+The first five know nothing about Windows and have ordinary tests. The rest is tested by `tests/app.rs`. It can't plug in a monitor or make a virtual desktop, so a debug build can be told to pretend, with `mod pretend` in `win.rs`, and to use another registry key than the real one for starting at sign-in. A release has neither, so the tests that need them only run in a debug build.
 
 ## Rules that keep windows safe
 
@@ -38,9 +39,11 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **fractalWM does not run as administrator.** Its saved file and the program itself are in folders that any program of the user can change, and an administrator must not trust those. It could be offered again once an installer puts fractalWM in a protected folder.
 - **Windows' own snapping is off while fractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds whether it was on, and the second copy turns it back on after a kill.
 - **A saved layout only takes a window that is certainly the same one.** That is the same window of the same running program, or one whose program, class and title all match while nothing else on either side does. A mark for unsaved changes and a count of messages in the title are left out. It has to happen within 30 seconds after the window opened, and never after the user moved it.
+- **A save that fails is tried again.** An antivirus scan can hold a file for a moment, and Windows doesn't let it change then. At the end, fractalWM waits up to three seconds for that, after the windows are back.
 - **A saved file is not trusted.** Other programs of the user can write to it. A layout that makes no sense is left out, and there are limits to the size of the file, the depth and the number of windows. Windows that are missing are hidden in the layout, so they take no space.
 - **A window on a virtual desktop that is not in view stays where it is.** fractalWM only moves it when the user is there, or to put it back at the end.
 - **Windows on an unplugged monitor are let go.** Its layouts are saved under Windows' name for that monitor, and wait until it is back. Only a window that never closed goes back to its place there at any time. For another one, the rules for a saved layout hold.
+- **Only the user turns on starting at sign-in.** It is one value, `fractalWM`, in the user's own `Run` key, with the path of the program that wrote it. The tick in the menu is read from there, and from the mark that Task Manager leaves when the user switches it off there. After the program moves, the tick is gone until the user turns it on again.
 - **Signing out does not change the layout.** Apps close one by one then, so fractalWM puts the windows back and stops listening first.
 - **An app may refuse a size.** fractalWM asks twice, then learns the smallest size the app takes.
 
@@ -88,6 +91,7 @@ Pixels here are before display scaling.
 | The windows | Shortcuts, in the menu |
 | Pictures of windows that don't fit | Float all windows, in the menu |
 | | Saved views, in the menu |
+| | Start when I sign in, in the menu |
 | The icon by the clock | |
 | A row of tabs, only where windows share a place | |
 | The drop slot, only while dragging | |
