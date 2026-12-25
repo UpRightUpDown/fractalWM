@@ -375,11 +375,17 @@ impl Layout {
             Shape::Stack { tabs, front } if front < tabs.len() => Kind::Stack { tabs, front },
             Shape::Stack { .. } => return None,
             Shape::Split { axis, children } => {
-                let good = |share: f64| share > 0.0 && share.is_finite();
-                if children.len() < 2 || !children.iter().all(|(share, _)| good(*share)) {
+                let total: f64 = children.iter().map(|(share, _)| share).sum();
+                // Below that, a place has no width that a screen can show.
+                let good = |share: f64| share / total > 1e-6;
+                if children.len() < 2
+                    || !total.is_finite()
+                    || !children
+                        .iter()
+                        .all(|(share, _)| *share > 0.0 && good(*share))
+                {
                     return None;
                 }
-                let total: f64 = children.iter().map(|(share, _)| share).sum();
                 let mut made = Vec::new();
                 for (share, shape) in children {
                     let (share, node) = (share / total, self.build(shape)?);

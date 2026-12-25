@@ -118,6 +118,13 @@ fn a_file_that_makes_no_sense_never_gives_a_broken_layout() {
             }
         }
     }
+    // Together these are more than a number can hold, and one of the others is too narrow to show.
+    for shares in [["1e308", "1e308"], ["1", "1e-300"]] {
+        let [a, b] = shares;
+        let row = format!("row\t1\t2\ndesktop\t{a}\nstack\t{b}\t1\t0\n");
+        let window = "window\tshown\t1\t2\t3\t4\tp\tc\tt\n";
+        assert!(read(&format!("fractalWM layouts 1\nboard\t\t\t0\n{row}{window}")).is_empty());
+    }
     let deep = "row\t1\t2\n".repeat(100_000);
     assert!(read(&format!("fractalWM layouts 1\nboard\t\t\t0\n{deep}")).is_empty());
 }

@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use fractalwm::layout::{Rect, WindowId};
 use fractalwm::paint::{Canvas, icon_colour};
@@ -28,6 +28,8 @@ const CLASS: &str = "fractalWM.Backdrop";
 
 /// The pointer to show over the backdrop, one of the `IDC_` constants. Null is the arrow.
 static POINTER: AtomicPtr<u16> = AtomicPtr::new(null_mut());
+/// We are moving the backdrop up or down between the other windows.
+static STACKING: AtomicBool = AtomicBool::new(false);
 
 /// Something drawn on the backdrop that is not a picture of a window.
 pub enum Mark<'a> {
@@ -243,11 +245,13 @@ impl Stage {
     /// The outlines go in between.
     pub fn show_below(&self, above: WindowId) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        STACKING.store(true, Ordering::Relaxed);
         unsafe {
             SetWindowPos(self.marks, hwnd(above), 0, 0, 0, 0, flags);
             let flags = flags | SWP_SHOWWINDOW;
             SetWindowPos(self.window, self.marks, 0, 0, 0, 0, flags);
         }
+        STACKING.store(false, Ordering::Relaxed);
     }
 
     pub fn hide(&mut self) {
@@ -540,6 +544,12 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             WM_CAPTURECHANGED if win::class(lp) == CLASS => {}
             WM_CAPTURECHANGED => events::push(Event::MouseLost),
             WM_LBUTTONDBLCLK => events::push(Event::DoubleClick),
+            // Windows raises the window that gets the keyboard or a click. The backdrop belongs
+            // below the windows in use, and right below its own outlines.
+            WM_WINDOWPOSCHANGING if !STACKING.load(Ordering::Relaxed) => {
+                // SAFETY: for this message, `lp` points to a WINDOWPOS.
+                (*(lp as *mut WINDOWPOS)).flags |= SWP_NOZORDER;
+            }
             WM_KEYDOWN if wp == VK_ESCAPE as usize => {
                 ReleaseCapture();
             }

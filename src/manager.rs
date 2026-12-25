@@ -45,14 +45,18 @@ pub struct Manager {
     check_waiting: Option<Instant>,
     /// After a monitor came or went, Windows moves windows around for a while.
     check_windows: Option<Instant>,
+    /// The icon by the clock is not there yet.
+    check_tray: Option<Instant>,
     told_locked: bool,
 }
 
 impl Manager {
     pub fn new(owner: HWND) -> Self {
-        let shared = Rc::new(Shared::new(Tray::new(owner), win::snapping()));
+        let tray = Tray::new(owner);
+        let check_tray = (!tray.add()).then(Instant::now);
+        let shared = Rc::new(Shared::new(tray, win::snapping()));
         let monitors = win::monitors().into_iter();
-        let mut others = saved::read(&rescue::stored(rescue::LAYOUTS));
+        let mut others = rescue::stored_layouts();
         others.retain(|b| b.windows.values().any(|k| !is_forgotten(k)));
         let mut manager = Manager {
             screens: monitors.map(|m| Screen::new(m, shared.clone())).collect(),
@@ -68,6 +72,7 @@ impl Manager {
             check_desktops: None,
             check_waiting: None,
             check_windows: None,
+            check_tray,
             told_locked: false,
         };
         manager.desktop = manager.desktop_in_view().unwrap_or_default();
@@ -126,6 +131,10 @@ impl Manager {
         if self.check_desktops.take_if(due).is_some() {
             self.look_at_desktops();
         }
+        // While the user signs in, Explorer may be too busy for it.
+        if self.check_tray.take_if(due).is_some() && !self.tray().add() {
+            self.check_tray = Some(Instant::now() + Duration::from_secs(2));
+        }
         let moving = self
             .screens
             .iter_mut()
@@ -154,6 +163,7 @@ impl Manager {
             next.extend(self.shared.save_at.get());
         }
         next.extend(self.check_desktops);
+        next.extend(self.check_tray);
         let views = self.screens.iter().map(|s| s.desk.camera.views.len());
         let views = views.max().unwrap_or(0);
         if std::mem::replace(&mut self.view_keys, views) != views {
@@ -226,7 +236,7 @@ impl Manager {
             Event::Window(kind, w) => self.window_event(kind, w),
             Event::ScreenChanged => self.monitors_changed(),
             Event::TaskbarCreated => {
-                self.tray().add();
+                self.check_tray = Some(Instant::now());
                 let stages = self.screens.iter_mut().map(|s| &mut s.stage);
                 stages.for_each(|s| s.show_wallpaper());
             }
@@ -241,6 +251,8 @@ impl Manager {
                     })
                     .collect();
                 tray::menu(self.tray().owner(), &views, s.is_active());
+                let i = self.active();
+                self.screens[i].focus_in_view();
             }
             Event::Named => {
                 let name = ask::answer().and_then(|name| saved::view_name(&name));
@@ -382,7 +394,7 @@ impl Manager {
         if self.holding(w).is_some()
             || !win::is_app_window(w)
             || win::is_locked(w)
-            || !self.desktops.is_current(w)
+            || self.desktops.is_current(w) == Some(false)
         {
             return;
         }
@@ -577,7 +589,7 @@ impl Manager {
         let mut all = win::stack().into_iter().filter(is_app);
         all.find_map(|w| {
             let id = self.desktops.id_of(w)?;
-            self.desktops.is_current(w).then_some(id)
+            (self.desktops.is_current(w) == Some(true)).then_some(id)
         })
     }
 
@@ -585,8 +597,12 @@ impl Manager {
         // Cloaked on this desktop means that a Store app closed its window.
         let windows = self.screens.iter().flat_map(|s| s.desk.windows.keys());
         let windows: Vec<_> = windows.copied().collect();
-        let (here, away): (Vec<_>, Vec<_>) =
-            windows.iter().partition(|&&w| self.desktops.is_current(w));
+        // One that Windows can't tell about stays where it is.
+        let that = |is| {
+            let known = |w: &WindowId| self.desktops.is_current(*w) == Some(is);
+            windows.iter().copied().filter(known).collect::<Vec<_>>()
+        };
+        let (here, away) = (that(true), that(false));
         for w in here.iter().filter(|&&w| win::is_cloaked(w)) {
             self.remove(*w);
         }
@@ -642,7 +658,9 @@ impl Manager {
     fn expect(&mut self) {
         let is_waiting = self.screens.iter().any(|s| !s.desk.waiting.is_empty());
         if is_waiting || self.desktop.is_empty() {
-            self.check_waiting = Some(Instant::now() + Duration::from_millis(150));
+            // Some apps change their title all the time, so later ones don't put this off.
+            let soon = Instant::now() + Duration::from_millis(150);
+            self.check_waiting.get_or_insert(soon);
         }
     }
 
@@ -662,7 +680,8 @@ impl Manager {
         let (mut open, mut fresh) = (Vec::new(), Vec::new());
         for s in &self.screens {
             for (&w, window) in &s.desk.windows {
-                if s.desk.layout.node_of(w).is_some() || !self.desktops.is_current(w) {
+                if s.desk.layout.node_of(w).is_some() || self.desktops.is_current(w) == Some(false)
+                {
                     continue;
                 }
                 let known = now_known(w, window);
@@ -718,7 +737,7 @@ impl Manager {
         let text = saved::write(&boards);
         if text == self.saved_layouts {
             self.unsaved = 0;
-        } else if rescue::store(rescue::LAYOUTS, &text).is_ok() {
+        } else if rescue::store_layouts(&text).is_ok() {
             self.saved_layouts = text;
             self.unsaved = 0;
         } else {

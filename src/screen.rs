@@ -47,9 +47,8 @@ pub enum How {
 pub struct Window {
     /// Where it floats when the Desktop fills the screen.
     pub home: Rect,
-    /// Where it goes when fractalWM lets go of it, and what that looks like on the screen.
+    /// Where it goes when fractalWM lets go of it.
     place: Place,
-    place_is: Rect,
     /// It is not where the user left it, so `home` and `place` say where that was. The user can
     /// move the others at any time, so for those both are read again before they are used.
     pub ours: bool,
@@ -318,6 +317,10 @@ pub struct Screen {
     hover: Option<Part>,
     /// What was under the pointer when the button went down, and where that was.
     pressed: Option<(Part, (f64, f64))>,
+    /// The last time the button went down, that was on something.
+    was_on_part: bool,
+    /// The windows that are pictures or icons, from the bottom up.
+    pile: Vec<WindowId>,
     refocus: bool,
     /// The user did something here, so the keyboard comes here from another monitor too.
     claim: bool,
@@ -351,6 +354,8 @@ impl Screen {
             gap_drag: None,
             hover: None,
             pressed: None,
+            was_on_part: false,
+            pile: Vec::new(),
             refocus: false,
             claim: false,
             reveal: None,
@@ -588,7 +593,6 @@ impl Screen {
         let window = Window {
             home: bounds,
             place: Place::of(w),
-            place_is: bounds,
             ours: false,
             over: self.desktop_view().is_none(),
             min: smallest(w, resizable, self.dpi),
@@ -774,7 +778,7 @@ impl Screen {
     }
 
     /// Keep the keyboard on something the user can see.
-    fn focus_in_view(&mut self) {
+    pub fn focus_in_view(&mut self) {
         let claim = std::mem::take(&mut self.claim);
         let real = |w: &WindowId| {
             let window = self.desk.windows.get(w).filter(|_| !win::is_minimised(*w));
@@ -790,8 +794,10 @@ impl Screen {
         let is_good = if is_ours {
             real(&now)
         } else {
+            // Our menu leaves it on a window that nobody can see.
+            let is_menu = now == self.shared.tray.owner() as WindowId;
             // Another monitor may have the keyboard, unless the user did something here.
-            now != 0 && !win::is_shell(now) && (!claim || self.has(now))
+            now != 0 && !is_menu && !win::is_shell(now) && (!claim || self.has(now))
         };
         if is_good && alone.is_none_or(|w| w == now || is_over(&now)) {
             return;
@@ -810,8 +816,6 @@ impl Screen {
     /// The backdrop ignores the keyboard, apart from Esc during a drag.
     fn focus_backdrop(&self) {
         win::activate(self.stage.id());
-        // That also raises it above the windows in use.
-        self.restack();
     }
 
     // Showing
@@ -1031,7 +1035,13 @@ impl Screen {
             }
         }
         let is_moving = |t: &Target| !is_near(self.desk.windows[&t.window].now, t.to);
-        let animate = animate && targets.iter().any(is_moving);
+        // The motion covers the screen, and that must not show over a video or a game.
+        let front = win::foreground();
+        let is_watching = win::is_fullscreen(front, self.all)
+            && !win::is_shell(front)
+            && !self.stage.owns(front)
+            && self.has(front);
+        let animate = animate && !is_watching && targets.iter().any(is_moving);
         // Before anything moves, because fractalWM can be killed at any point after this.
         self.save_places();
         if animate {
@@ -1044,7 +1054,12 @@ impl Screen {
                     self.restored = Some((Instant::now(), t.window));
                     win::restore(t.window);
                 }
-                win::place(t.window, to, resize);
+                let window = &self.desk.windows[&t.window];
+                if !is_docked && t.how == How::Real && to == window.home {
+                    window.go_home(t.window);
+                } else {
+                    win::place(t.window, to, resize);
+                }
             }
             if let Some(w) = self.desk.windows.get_mut(&t.window) {
                 w.how = t.how;
@@ -1138,13 +1153,14 @@ impl Screen {
             self.let_go();
             self.save_places();
         } else {
-            let mut pictures: Vec<_> = self
-                .desk
-                .windows
-                .iter()
-                .filter(|(w, window)| window.how == How::Picture && Some(**w) != self.held())
-                .map(|(&w, window)| (w, window.now))
-                .collect();
+            self.pile = win::stack();
+            self.pile.reverse();
+            self.pile.retain(|w| {
+                let window = self.desk.windows.get(w);
+                window.is_some_and(|w| matches!(w.how, How::Picture | How::Icon))
+            });
+            let mut pictures: Vec<_> = self.piled(How::Picture).collect();
+            pictures.retain(|(w, _)| Some(*w) != self.held());
             pictures.extend(self.held_picture());
             self.stage.show_pictures(&pictures);
             self.draw_marks(false);
@@ -1223,9 +1239,9 @@ impl Screen {
             }
         }
         if !moving {
-            for window in self.desk.windows.values().filter(|w| w.how == How::Icon) {
-                if let Some(icon) = &window.icon {
-                    marks.push(Mark::Icon(window.now, icon));
+            for (w, r) in self.piled(How::Icon) {
+                if let Some(icon) = &self.desk.windows[&w].icon {
+                    marks.push(Mark::Icon(r, icon));
                 }
             }
             if let Some(Part::Picture(w)) = self.hover
@@ -1262,7 +1278,7 @@ impl Screen {
                 && !win::is_minimised(w);
             if is_home {
                 window.refused = 1;
-                win::place(w, window.home, window.resizable);
+                window.go_home(w);
             }
         }
         for (&w, window) in &mut self.desk.windows {
@@ -1347,7 +1363,6 @@ impl Screen {
             window.home = win::bounds(w);
             window.asked = window.home;
             window.place = Place::of(w);
-            window.place_is = window.home;
             if window.how == How::Real {
                 window.now = window.home;
             }
@@ -1650,9 +1665,11 @@ impl Screen {
         let Some(window) = self.desk.windows.get_mut(&w) else {
             return;
         };
-        window.place = rescue::moved(window.place, window.place_is, home);
-        window.place_is = home;
-        window.home = home;
+        // Its picture was moved. The window itself is still maximised, and stays so.
+        if !win::is_maximised(w) {
+            window.place = Place::at(w, win::around(w, home));
+            window.home = home;
+        }
         window.now = to;
         window.asked = to;
         window.ours = true;
@@ -1731,11 +1748,22 @@ impl Screen {
         if let Some((w, _)) = tabs.into_iter().find(|(_, r)| r.contains(point)) {
             return Some(Part::Tab(w));
         }
-        self.desk
-            .windows
-            .iter()
-            .find(|(_, w)| matches!(w.how, How::Picture | How::Icon) && w.now.contains(point))
-            .map(|(&w, _)| Part::Picture(w))
+        // Icons are drawn over the pictures.
+        let mut from_top = self
+            .piled(How::Icon)
+            .rev()
+            .chain(self.piled(How::Picture).rev());
+        let found = from_top.find(|(_, r)| r.contains(point));
+        found.map(|(w, _)| Part::Picture(w))
+    }
+
+    /// The windows that show in one of those ways, from the bottom up, and where.
+    fn piled(&self, how: How) -> impl DoubleEndedIterator<Item = (WindowId, Rect)> {
+        let shown = move |w: &WindowId| {
+            let window = self.desk.windows.get(w).filter(|window| window.how == how);
+            window.map(|window| (*w, window.now))
+        };
+        self.pile.iter().filter_map(shown)
     }
 
     pub fn gap_at(&self, point: (f64, f64)) -> Option<Gap> {
@@ -1821,6 +1849,7 @@ impl Screen {
     pub fn mouse_down(&mut self) {
         let point = win::cursor();
         self.pressed = self.hit(point).map(|part| (part, point));
+        self.was_on_part = self.pressed.is_some();
         if self.pressed.is_some() {
             self.stage.capture(true);
         }
@@ -1871,7 +1900,8 @@ impl Screen {
     /// A double click on nothing in particular shows the Desktop on its own.
     pub fn double_click(&mut self) {
         let point = win::cursor();
-        if self.hit(point).is_none() && self.gap_at(point).is_none() {
+        // The first click may have moved what was there out of the way.
+        if !self.was_on_part && self.hit(point).is_none() && self.gap_at(point).is_none() {
             let desktop = self.desk.layout.desktop();
             self.look(|camera, _| camera.go(desktop));
         }
@@ -1910,10 +1940,19 @@ impl Window {
     /// It moves to another monitor, or the monitor changed. Where it is now is where it goes back.
     pub fn move_home(&mut self, w: WindowId, from: Rect, to: Rect) {
         if !self.ours {
-            (self.place, self.place_is) = (Place::of(w), win::bounds(w));
-            (self.home, self.ours) = (self.place_is, true);
+            (self.place, self.home) = (Place::of(w), win::bounds(w));
+            self.ours = true;
         }
         self.home = float_place(self.home, from, to).0;
+    }
+
+    /// Float it at its own size. One that was maximised is maximised there.
+    fn go_home(&self, w: WindowId) {
+        if self.place.maximised {
+            self.place.apply(w);
+        } else {
+            win::place(w, self.home, self.resizable);
+        }
     }
 
     pub fn put_back(&self, w: WindowId) {

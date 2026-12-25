@@ -1,5 +1,6 @@
 //! Calls on windows that belong to other apps. Everything here is in screen pixels.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -30,6 +31,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::GUID;
+
+use crate::events;
 
 /// The shell's own windows, which look like app windows to the other checks.
 const SHELL_CLASSES: [&str; 7] = [
@@ -168,12 +171,30 @@ pub fn bounds(w: WindowId) -> Rect {
     from_rect(frame(w))
 }
 
+/// All of a window when its visible part is `to`.
+pub fn around(w: WindowId, to: Rect) -> RECT {
+    let (o, f, to) = (outer(w), frame(w), to_rect(to));
+    RECT {
+        left: to.left - (f.left - o.left),
+        top: to.top - (f.top - o.top),
+        right: to.right + (o.right - f.right),
+        bottom: to.bottom + (o.bottom - f.bottom),
+    }
+}
+
 /// Move a window so that its visible part is `to`. The app does it in its own time.
 pub fn place(w: WindowId, to: Rect, resize: bool) {
-    let (o, f, to) = (outer(w), frame(w), to_rect(to));
-    let (x, y) = (to.left - (f.left - o.left), to.top - (f.top - o.top));
-    let cx = to.right + (o.right - f.right) - x;
-    let cy = to.bottom + (o.bottom - f.bottom) - y;
+    // The windows are back by then, and this may be the rest of something that began before.
+    if events::has_ended() {
+        return;
+    }
+    let RECT {
+        left: x,
+        top: y,
+        right,
+        bottom,
+    } = around(w, to);
+    let (cx, cy) = (right - x, bottom - y);
     let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
     let flags = if resize { flags } else { flags | SWP_NOSIZE };
     unsafe { SetWindowPos(hwnd(w), null_mut(), x, y, cx, cy, flags) };
@@ -400,6 +421,9 @@ pub fn activate(w: WindowId) {
 
 /// Take a window out of its maximised state.
 pub fn restore(w: WindowId) {
+    if events::has_ended() {
+        return;
+    }
     unsafe { ShowWindowAsync(hwnd(w), SW_SHOWNOACTIVATE) };
 }
 
@@ -450,10 +474,14 @@ pub fn set_snapping(on: bool) {
 }
 
 /// Windows' documented way to ask about virtual desktops.
-pub struct Desktops(*mut c_void);
+pub struct Desktops(Cell<*mut c_void>);
 
 impl Desktops {
     pub fn new() -> Self {
+        Desktops(Cell::new(Self::make()))
+    }
+
+    fn make() -> *mut c_void {
         const CLASS: GUID = GUID::from_u128(0xaa509086_5ca9_4c25_8f95_589d3c07b48a);
         const INTERFACE: GUID = GUID::from_u128(0xa5cd92ff_29be_454c_8d04_d82879fb3f1b);
         let mut manager = null_mut();
@@ -467,28 +495,43 @@ impl Desktops {
                 &mut manager,
             );
         }
-        Desktops(manager)
+        manager
     }
 
-    /// Whether a window is on the desktop the user is looking at. True when Windows can't say.
-    pub fn is_current(&self, w: WindowId) -> bool {
+    /// Ask Windows something. It passes the question on to Explorer, so after that restarts it
+    /// takes a new one of these. Returns what Windows returns.
+    fn ask(&self, question: impl Fn(*mut c_void) -> i32) -> i32 {
+        const SERVER_UNAVAILABLE: i32 = 0x800706ba_u32 as i32;
+        const DISCONNECTED: i32 = 0x80010108_u32 as i32;
+        let ask = || match self.0.get() {
+            none if none.is_null() => -1,
+            manager => question(manager),
+        };
+        match ask() {
+            SERVER_UNAVAILABLE | DISCONNECTED => {
+                self.0.set(Self::make());
+                ask()
+            }
+            result => result,
+        }
+    }
+
+    /// Whether a window is on the desktop the user is looking at. None when Windows can't say.
+    pub fn is_current(&self, w: WindowId) -> Option<bool> {
         #[cfg(debug_assertions)]
         if let Some((is, now)) = pretend::desktop(w) {
-            return is == now;
+            return Some(is == now);
         }
         type IsCurrent = unsafe extern "system" fn(*mut c_void, HWND, *mut i32) -> i32;
-        if self.0.is_null() {
-            return true;
-        }
-        let mut current = 1;
-        // SAFETY: `self.0` is an IVirtualDesktopManager, whose first own method comes after the
+        let current = Cell::new(1);
+        // SAFETY: `manager` is an IVirtualDesktopManager, whose first own method comes after the
         // three of IUnknown and has this signature.
-        let result = unsafe {
-            let table = *(self.0 as *const *const *const c_void);
+        let result = self.ask(|manager| unsafe {
+            let table = *(manager as *const *const *const c_void);
             let method: IsCurrent = std::mem::transmute(*table.add(3));
-            method(self.0, hwnd(w), &mut current)
-        };
-        result < 0 || current != 0
+            method(manager, hwnd(w), current.as_ptr())
+        });
+        (result >= 0).then_some(current.get() != 0)
     }
 
     /// The desktop a window is on. None when Windows can't say.
@@ -498,22 +541,19 @@ impl Desktops {
             return Some(is);
         }
         type DesktopOf = unsafe extern "system" fn(*mut c_void, HWND, *mut GUID) -> i32;
-        if self.0.is_null() {
-            return None;
-        }
-        let mut id = GUID::from_u128(0);
+        let id = Cell::new(GUID::from_u128(0));
         // SAFETY: as above. This is the method after that one.
-        let result = unsafe {
-            let table = *(self.0 as *const *const *const c_void);
+        let result = self.ask(|manager| unsafe {
+            let table = *(manager as *const *const *const c_void);
             let method: DesktopOf = std::mem::transmute(*table.add(4));
-            method(self.0, hwnd(w), &mut id)
-        };
+            method(manager, hwnd(w), id.as_ptr())
+        });
         let GUID {
             data1,
             data2,
             data3,
             data4,
-        } = id;
+        } = id.get();
         let number = u64::from_be_bytes(data4);
         // Windows that show on every desktop have one of the last two.
         const NONE: [&str; 3] = [

@@ -4,13 +4,14 @@
 //! and if the file is still there by then, the first one did not get to clean up.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
-use std::ptr::null_mut;
 use std::time::Duration;
 use std::{env, fs, io};
 
-use fractalwm::layout::{Rect, WindowId};
+use fractalwm::layout::WindowId;
+use fractalwm::saved::{self, Board};
 use windows_sys::Win32::Foundation::{CloseHandle, POINT, RECT};
 use windows_sys::Win32::System::Threading::{
     INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
@@ -23,7 +24,7 @@ use crate::win::{self, hwnd};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     process: u32,
-    maximised: bool,
+    pub maximised: bool,
     /// In the coordinates Windows uses for placements, which start at the work area.
     normal: [i32; 4],
 }
@@ -34,19 +35,25 @@ impl Place {
         let mut p = empty();
         unsafe { GetWindowPlacement(hwnd(w), &mut p) };
         let (r, maximised) = (p.rcNormalPosition, win::is_maximised(w));
-        let normal = if maximised || win::is_minimised(w) {
-            [r.left, r.top, r.right, r.bottom]
-        } else {
-            // For a window that Windows docked itself, the placement says where it was before that.
-            let r = win::outer(w);
-            let (screen, area) = win::screen_at(r);
-            let (dx, dy) = ((area.x - screen.x) as i32, (area.y - screen.y) as i32);
-            [r.left - dx, r.top - dy, r.right - dx, r.bottom - dy]
-        };
+        if maximised || win::is_minimised(w) {
+            return Place {
+                process: win::process(w),
+                maximised,
+                normal: [r.left, r.top, r.right, r.bottom],
+            };
+        }
+        // For a window that Windows docked itself, the placement says where it was before that.
+        Place::at(w, win::outer(w))
+    }
+
+    /// A place on the screen for the whole of a window, with its invisible borders.
+    pub fn at(w: WindowId, r: RECT) -> Self {
+        let (screen, area) = win::screen_at(r);
+        let (dx, dy) = ((area.x - screen.x) as i32, (area.y - screen.y) as i32);
         Place {
             process: win::process(w),
-            maximised,
-            normal,
+            maximised: false,
+            normal: [r.left - dx, r.top - dy, r.right - dx, r.bottom - dy],
         }
     }
 
@@ -56,31 +63,17 @@ impl Place {
             return;
         }
         let [left, top, right, bottom] = self.normal;
-        if !win::is_visible(w) {
-            // Only move it. Its app decides when to show it.
-            let (screen, area) = win::screen_at(RECT {
-                left,
-                top,
-                right,
-                bottom,
-            });
-            let (x, y) = (
-                left + (area.x - screen.x) as i32,
-                top + (area.y - screen.y) as i32,
-            );
-            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
-            unsafe { SetWindowPos(hwnd(w), null_mut(), x, y, right - left, bottom - top, flags) };
-            return;
-        }
         let mut p = empty();
         let minimised = win::is_minimised(w);
         p.flags = WPF_ASYNCWINDOWPLACEMENT;
         if minimised && self.maximised {
             p.flags |= WPF_RESTORETOMAXIMIZED;
         }
-        p.showCmd = match (minimised, self.maximised) {
-            (true, _) => SW_SHOWMINNOACTIVE,
-            (_, true) => SW_SHOWMAXIMIZED,
+        p.showCmd = match (win::is_visible(w), minimised, self.maximised) {
+            // Only move it. Its app decides when to show it.
+            (false, ..) => SW_HIDE,
+            (_, true, _) => SW_SHOWMINNOACTIVE,
+            (.., true) => SW_SHOWMAXIMIZED,
             _ => SW_SHOWNOACTIVATE,
         } as u32;
         p.ptMaxPosition = POINT { x: -1, y: -1 };
@@ -104,7 +97,7 @@ pub type Places = HashMap<WindowId, Place>;
 
 const PLACES: &str = "windows.txt";
 /// The layouts, for the next start.
-pub const LAYOUTS: &str = "layouts.txt";
+const LAYOUTS: &str = "layouts.txt";
 
 fn folder() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA").map_or_else(env::temp_dir, PathBuf::from);
@@ -123,22 +116,43 @@ pub fn save(places: &Places, snapping: bool) -> io::Result<()> {
         let [l, t, r, b] = p.normal;
         text += &format!("{w} {} {} {l} {t} {r} {b}\n", p.process, p.maximised as u8);
     }
-    store(PLACES, &text)
+    // After a power cut there is nothing to put back.
+    store(PLACES, &text, false)
 }
 
 /// Write one of our files. It is written aside first, so that being killed halfway leaves the old
 /// one whole.
-pub fn store(name: &str, text: &str) -> io::Result<()> {
+fn store(name: &str, text: &str, survives_power_cut: bool) -> io::Result<()> {
     let file = folder().join(name);
     let new = file.with_extension("new");
     fs::create_dir_all(folder())?;
-    fs::write(&new, text)?;
+    let mut out = fs::File::create(&new)?;
+    out.write_all(text.as_bytes())?;
+    if survives_power_cut {
+        out.sync_all()?;
+    }
+    drop(out);
     fs::rename(new, file)
 }
 
-pub fn stored(name: &str) -> String {
-    let file = folder().join(name);
-    patiently(100, || fs::read_to_string(&file)).unwrap_or_default()
+pub fn store_layouts(text: &str) -> io::Result<()> {
+    store(LAYOUTS, text, true)
+}
+
+/// The saved layouts. A file that can't be read or used is kept aside, because the next save would
+/// write over it.
+pub fn stored_layouts() -> Vec<Board> {
+    let file = folder().join(LAYOUTS);
+    let text = patiently(100, || fs::read_to_string(&file));
+    let boards = saved::read(text.as_deref().unwrap_or_default());
+    let is_lost = match &text {
+        Ok(text) => boards.is_empty() && text.lines().count() > 1,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    };
+    if is_lost {
+        let _ = fs::rename(&file, file.with_extension("old"));
+    }
+    boards
 }
 
 /// Try more often, 20 ms apart. Something that scans files can have ours open for a moment, and
@@ -191,7 +205,10 @@ pub fn restore(from: Option<u32>) {
 }
 
 pub fn put_back(places: &Places, snapping: bool) {
-    let apply = || places.iter().for_each(|(&w, place)| place.apply(w));
+    // Windows raises a window when it maximises it, so begin with the one at the bottom.
+    let mut stack = win::stack();
+    stack.retain(|w| places.contains_key(w));
+    let apply = || stack.iter().rev().for_each(|w| places[w].apply(*w));
     apply();
     // An app changes the size of a window that comes to a monitor with another scale. Once it has
     // arrived, it keeps the size it gets.
@@ -223,19 +240,4 @@ pub fn guard(process: u32) {
         }
     }
     restore(Some(process));
-}
-
-/// The place for a floating window that the user moved or resized while it was out of its place.
-pub fn moved(place: Place, from: Rect, to: Rect) -> Place {
-    let [l, t, r, b] = place.normal;
-    let by = |is: f64, was: f64| (is - was).round() as i32;
-    Place {
-        normal: [
-            l + by(to.x, from.x),
-            t + by(to.y, from.y),
-            r + by(to.right(), from.right()),
-            b + by(to.bottom(), from.bottom()),
-        ],
-        ..place
-    }
 }

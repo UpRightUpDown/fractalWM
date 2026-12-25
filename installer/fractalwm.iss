@@ -93,15 +93,13 @@ begin
     Result := 'fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.';
 end;
 
-function InitializeUninstall: Boolean;
-begin
-  Result := AskToQuit;
-  if not Result then
-    SuppressibleMsgBox('fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.', mbError, MB_OK, IDOK);
-end;
-
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
+  { The first step after the user said yes. }
+  if (Step = usAppMutexCheck) and not AskToQuit then begin
+    SuppressibleMsgBox('fractalWM is still running. Right-click its icon by the clock, choose Quit fractalWM, and try again.', mbError, MB_OK, IDOK);
+    Abort;
+  end;
   { The menu item "Start when I sign in" writes this. }
   if Step = usPostUninstall then
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'fractalWM');

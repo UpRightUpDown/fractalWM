@@ -50,19 +50,19 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(owner: HWND) -> Self {
-        let tray = Tray {
-            owner,
-            icon: draw_icon(),
-        };
-        tray.add();
-        tray
+        let icon = draw_icon();
+        Tray { owner, icon }
     }
 
-    /// Also needed again when Explorer restarts, which empties the tray.
-    pub fn add(&self) {
+    /// Show the icon. Also needed again when Explorer restarts, which empties the tray. Returns
+    /// whether it is there.
+    pub fn add(&self) -> bool {
         let mut data = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP);
         copy("fractalWM", &mut data.szTip);
-        unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
+        // Windows can give up waiting for an answer although the icon is there.
+        unsafe {
+            Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
+        }
     }
 
     pub fn owner(&self) -> HWND {

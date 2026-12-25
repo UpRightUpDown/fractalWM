@@ -4,16 +4,19 @@ A window manager for Windows. You dock windows beside each other, dock more wind
 
 The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. fractalWM is written from scratch and shares no code with it.
 
+## Install it
+
+You need Windows 11.
+
+1. Download `fractalWM-1.0.0-setup.exe` from the [latest release](https://github.com/UpRightUpDown/fractalWM/releases/latest).
+2. Run it. It installs for you only, so it does not ask for an administrator.
+3. Windows may say that it protected your PC, because the file is not signed: that needs a certificate that costs money every year. Click **More info**, then **Run anyway**.
+
+To update, run the setup file of the new version. It quits fractalWM first, which puts your windows back. To remove it, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
+
 ## Run it
 
-You need Windows 11 and [Rust](https://rustup.rs).
-
-```
-cargo build --release
-target\release\fractalwm.exe
-```
-
-The first time, nothing moves when it starts. After that, the layout you had comes back. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
+Open fractalWM from the Start menu. The first time, nothing moves when it starts. After that, the layout you had comes back. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
 
 ## Use it
 
@@ -59,7 +62,14 @@ Windows has its own snapping, at the edges of the screen and with the Windows ke
 
 ## Work on it
 
-[docs/design.md](docs/design.md) explains how it works and what it looks like. Before you push:
+[docs/design.md](docs/design.md) explains how it works and what it looks like. You need [Rust](https://rustup.rs) and the Windows SDK. To build and start it:
+
+```
+cargo build --release
+target\release\fractalwm.exe
+```
+
+Before you push:
 
 ```
 cargo fmt --check

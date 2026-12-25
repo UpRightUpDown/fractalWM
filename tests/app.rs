@@ -81,6 +81,10 @@ impl Win {
 
     fn hold_at_the_left_edge(self) {
         self.tell(EVENT_SYSTEM_MOVESIZESTART);
+        self.move_to_the_left_edge();
+    }
+
+    fn move_to_the_left_edge(self) {
         // The last change may still be on its way.
         let mut still = (self.edges(), Instant::now());
         let start = Instant::now();
@@ -114,13 +118,31 @@ impl Win {
     }
 }
 
+/// Where a window is when it is neither maximised nor minimised.
+fn normal(w: Win) -> Edges {
+    unsafe {
+        let mut p: WINDOWPLACEMENT = zeroed();
+        p.length = size_of::<WINDOWPLACEMENT>() as u32;
+        GetWindowPlacement(w.h(), &mut p);
+        edges(p.rcNormalPosition)
+    }
+}
+
 fn find(class: &str) -> Win {
     Win(unsafe { FindWindowW(wide(class).as_ptr(), null()) } as isize)
 }
 
 fn backdrop() -> Win {
-    // The window for outlines has the same class.
-    let (class, title) = (wide("fractalWM.Backdrop"), wide("fractalWM"));
+    titled("fractalWM")
+}
+
+/// The window with the rows of tabs. It has the same class.
+fn outlines() -> Win {
+    titled("fractalWM outlines")
+}
+
+fn titled(title: &str) -> Win {
+    let (class, title) = (wide("fractalWM.Backdrop"), wide(title));
     Win(unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) } as isize)
 }
 
@@ -571,11 +593,60 @@ fn layouts_come_back() {
     assert!(saved.contains("Window 0") && saved.contains("Window 1"));
 
     // Another program wrote nonsense.
-    std::fs::write(app.layouts(), saved.replace("\t", "\t9")).unwrap();
+    let nonsense = saved.replace("\t", "\t9");
+    std::fs::write(app.layouts(), &nonsense).unwrap();
     let app = app.start_again();
     sleep(Duration::from_millis(500));
     app.assert_running();
     assert!(is_near(a.edges(), before[0]));
+    app.quit();
+    let aside = std::fs::read_to_string(app.layouts().with_extension("old"));
+    assert_eq!(aside.unwrap(), nonsense);
+}
+
+#[test]
+fn windows_come_back_in_the_state_they_were_in() {
+    let (_one, desktop, [left, ..]) = desktop();
+    let windows = open_windows(desktop, vec![[240, 150, 900, 700], [300, 200, 1050, 720]]);
+    let [a, b] = windows[..] else {
+        panic!("two windows")
+    };
+    let (small, before) = ([240, 150, 900, 700], b.edges());
+    let is_maximised = || unsafe { IsZoomed(a.h()) != 0 };
+    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+    wait_until("the window to be maximised", is_maximised);
+    // Windows makes a maximised window small once the user drags it.
+    let dock = || {
+        a.tell(EVENT_SYSTEM_MOVESIZESTART);
+        unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+        a.move_to_the_left_edge();
+        a.tell(EVENT_SYSTEM_MOVESIZEEND);
+        wait_until("it to dock", || a.edges()[0] - left < 30 && !is_maximised());
+    };
+    let app = App::start();
+    dock();
+    app.pick(FLOAT_ALL);
+    wait_until("it to be maximised after floating", is_maximised);
+    assert!(is_near(normal(a), small), "{:?}", normal(a));
+    sleep(Duration::from_millis(500));
+    dock();
+    app.quit();
+    wait_until("it to be maximised after quitting", is_maximised);
+    assert!(is_near(normal(a), small), "{:?}", normal(a));
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+
+    // Some apps minimise a window and then hide it, and keep an icon by the clock.
+    let app = app.start_again();
+    b.drag_to_the_left_edge();
+    wait_until("the other to dock", || b.edges()[0] - left < 30);
+    unsafe { ShowWindowAsync(b.h(), SW_MINIMIZE) };
+    sleep(Duration::from_millis(600));
+    unsafe { ShowWindowAsync(b.h(), SW_HIDE) };
+    sleep(Duration::from_millis(600));
+    let state = || unsafe { (IsWindowVisible(b.h()) != 0, IsIconic(b.h()) != 0) };
+    assert_eq!(state(), (false, true));
+    unsafe { ShowWindowAsync(b.h(), SW_RESTORE) };
+    wait_until("it to be back where it was", || is_near(b.edges(), before));
     app.quit();
 }
 
@@ -617,6 +688,12 @@ fn windows_share_a_place_as_tabs() {
     };
     wait_until("the first tab", || shows(a, b));
     wait_until("the second to be ready behind it", || in_place(b));
+
+    // Windows raises what the user clicks, and that would hide the row of tabs.
+    sleep(Duration::from_millis(500));
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(backdrop().h(), HWND_TOP, 0, 0, 0, 0, flags) };
+    assert!(a.is_above(outlines()) && outlines().is_above(backdrop()));
 
     // With the keyboard, by going to the window, and with a click on its tab.
     app.press(NEXT_TAB);
