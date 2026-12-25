@@ -1588,8 +1588,11 @@ impl Screen {
     pub fn end_drag(&mut self, w: WindowId) -> Option<Came> {
         let spot = self.spot();
         let is = match self.drag.as_ref().filter(|d| d.window == w) {
-            Some(_) => self.dragged_to().unwrap_or(win::bounds(w)),
-            None => win::bounds(w),
+            Some(d) if d.grip.is_some() => self.dragged_to().unwrap_or(d.from),
+            // Only Esc ends a drag while the button is down. The window can still be on its way
+            // back then.
+            Some(d) if win::is_button_down() => d.from,
+            _ => win::settled_bounds(w),
         };
         if self.drag.as_ref().is_some_and(|d| d.resizing) {
             self.resize(is);

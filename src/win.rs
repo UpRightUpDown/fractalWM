@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::GUID;
 
@@ -176,6 +177,27 @@ fn frame(w: WindowId) -> RECT {
 /// The part of a window you can see, without the invisible borders Windows adds for resizing.
 pub fn bounds(w: WindowId) -> Rect {
     from_rect(frame(w))
+}
+
+/// The same, but surely what it is now. Right after a window changes, Windows can still tell its
+/// visible part from before.
+pub fn settled_bounds(w: WindowId) -> Rect {
+    /// More than any invisible border.
+    const BORDER: i32 = 40;
+    for _ in 0..8 {
+        unsafe { DwmFlush() };
+        let (o, f) = (outer(w), frame(w));
+        let borders = [
+            f.left - o.left,
+            f.top - o.top,
+            o.right - f.right,
+            o.bottom - f.bottom,
+        ];
+        if borders.iter().all(|b| b.abs() < BORDER) {
+            break;
+        }
+    }
+    bounds(w)
 }
 
 /// All of a window when its visible part is `to`.
@@ -415,6 +437,12 @@ pub fn smallest(w: WindowId) -> (f64, f64) {
         );
         (info.ptMinTrackSize.x as f64, info.ptMinTrackSize.y as f64)
     }
+}
+
+/// Whether the user holds a mouse button right now, also when left and right are swapped.
+pub fn is_button_down() -> bool {
+    let is_down = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
+    is_down(VK_LBUTTON) || is_down(VK_RBUTTON)
 }
 
 pub fn foreground() -> WindowId {
