@@ -1,6 +1,6 @@
 [package]
 name = "fractalwm"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "A window manager for Windows where spaces hold spaces and you zoom between them"
 publish = false
@@ -24,6 +24,9 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops"] }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [lints.clippy]
 all = "warn"

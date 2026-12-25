@@ -1,0 +1,32 @@
+# Push a tag such as v1.0.0, the same as the version in Cargo.toml, to release that version.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  release:
+    needs: checks
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      # The very file that passed the checks.
+      - uses: actions/download-artifact@v6
+        with:
+          name: installer
+      - run: |
+          $setup = "FractalWM-$($env:TAG.TrimStart('v'))-setup.exe"
+          if (-not (Test-Path $setup)) { throw "The tag and the version in Cargo.toml differ: $(Get-Item *.exe)" }
+          gh release create $env:TAG $setup --verify-tag --generate-notes
