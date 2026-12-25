@@ -22,6 +22,8 @@ Nothing moves when it starts. An icon appears by the clock. Right-click it for t
 | Dock a window | Drag it to an edge of the screen, or to an edge of another window |
 | Nest a window | Drag it to an edge of a docked window that runs the other way |
 | Float a window again | Drag it onto the Desktop, the space where windows float |
+| Move a window that is a picture | Drag the picture. It docks the same way |
+| Call off a drag | Press Esc |
 | See everything, or go back | Ctrl+Alt+Space, or click the icon by the clock |
 | Go to a window | Click its picture |
 | Step out or in one level | Ctrl+Alt+Up or Down, or Alt and scroll |
@@ -31,6 +33,8 @@ Nothing moves when it starts. An icon appears by the clock. Right-click it for t
 | Resize two neighbours | Drag the gap between them |
 
 Quit from the menu, and every window goes back to where it was. The same happens if FractalWM is killed, because a second copy of it waits for that.
+
+Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. FractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends.
 
 ## What it does not do yet
 

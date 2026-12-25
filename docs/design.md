@@ -29,6 +29,7 @@ The first four know nothing about Windows and have ordinary tests. The rest is t
 - **No window is ever hidden.** A window that is out of view sits below the backdrop. If FractalWM dies, the backdrop goes with it and every window is still there.
 - **The places of the windows are saved before anything moves**, in `%LOCALAPPDATA%\FractalWM\windows.txt`. A second copy of the program waits for the first to end. If the file is still there by then, it puts the windows back.
 - **Only windows that FractalWM moved are put back.** The user may have moved the others since.
+- **Windows' own snapping is off while FractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds whether it was on, and the second copy turns it back on after a kill.
 - **An app may refuse a size.** FractalWM asks twice, then learns the smallest size the app takes.
 
 ## When a window becomes a picture

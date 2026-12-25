@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows_sys::Win32::System::Com::{
@@ -126,7 +126,8 @@ pub fn stack_below(w: WindowId, above: WindowId, later: WindowId) {
         } else {
             (later, SWP_ASYNCWINDOWPOS)
         };
-        let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // File Explorer stays where it is unless its owner is left out of it.
+        let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         SetWindowPos(hwnd(w), hwnd(above), 0, 0, 0, 0, flags);
     }
 }
@@ -220,8 +221,9 @@ pub fn is_cloaked(w: WindowId) -> bool {
     reason != 0
 }
 
+/// Some apps park windows past the edge of the screen. Those are on no monitor.
 pub fn is_on_main(w: WindowId) -> bool {
-    unsafe { MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONEAREST) == primary() }
+    unsafe { MonitorFromWindow(hwnd(w), MONITOR_DEFAULTTONULL) == primary() }
 }
 
 /// A normal app window on the main monitor, which FractalWM may arrange.
@@ -265,6 +267,11 @@ pub fn foreground() -> WindowId {
     unsafe { GetForegroundWindow() as WindowId }
 }
 
+/// The window that holds the wallpaper and the desktop icons.
+pub fn desktop() -> WindowId {
+    unsafe { FindWindowW(wide("Progman").as_ptr(), null()) as WindowId }
+}
+
 pub fn activate(w: WindowId) {
     unsafe { SetForegroundWindow(hwnd(w)) };
 }
@@ -287,16 +294,16 @@ pub fn accent() -> u32 {
     colour & 0xff_ffff
 }
 
-/// Whether Windows docks windows that are dragged to a screen edge.
+/// Whether Windows does its own snapping: at the edges, with the bar at the top, and with keys.
 pub fn snapping() -> bool {
     let mut on = 0i32;
-    unsafe { SystemParametersInfoW(SPI_GETDOCKMOVING, 0, (&raw mut on).cast(), 0) };
+    unsafe { SystemParametersInfoW(SPI_GETWINARRANGING, 0, (&raw mut on).cast(), 0) };
     on != 0
 }
 
 /// Lasts until the user signs out, because it is not written to their settings.
 pub fn set_snapping(on: bool) {
-    unsafe { SystemParametersInfoW(SPI_SETDOCKMOVING, on as u32, null_mut(), 0) };
+    unsafe { SystemParametersInfoW(SPI_SETWINARRANGING, on as u32, null_mut(), 0) };
 }
 
 /// Windows' documented way to ask about virtual desktops.

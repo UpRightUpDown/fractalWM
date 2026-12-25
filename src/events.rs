@@ -32,6 +32,8 @@ pub enum Event {
     MouseLeave,
     MouseDown,
     MouseUp,
+    /// Another window took the mouse while a button was down, or we let go of it.
+    MouseLost,
     DoubleClick,
     ScreenChanged,
     /// Explorer restarted, so the tray icon is gone.

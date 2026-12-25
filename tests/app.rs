@@ -246,10 +246,10 @@ impl Drop for App {
     }
 }
 
-/// Whether Windows itself docks windows that are dragged to a screen edge.
+/// Whether Windows does its own snapping.
 fn windows_docks() -> bool {
     let mut on = 0i32;
-    unsafe { SystemParametersInfoW(SPI_GETDOCKMOVING, 0, (&raw mut on).cast(), 0) };
+    unsafe { SystemParametersInfoW(SPI_GETWINARRANGING, 0, (&raw mut on).cast(), 0) };
     on != 0
 }
 

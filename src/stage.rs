@@ -16,12 +16,12 @@ use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events::{self, Event};
-use crate::win::{from_rect, hwnd, to_rect, wide};
+use crate::win::{self, from_rect, hwnd, to_rect, wide};
 
 /// The pointer to show over the backdrop, one of the `IDC_` constants. Null is the arrow.
 static POINTER: AtomicPtr<u16> = AtomicPtr::new(null_mut());
@@ -133,7 +133,7 @@ impl Stage {
     /// The desktop itself is a window, so its picture is the wallpaper and icons, always current.
     fn show_wallpaper(&mut self) {
         unsafe {
-            let desktop = FindWindowW(wide("Progman").as_ptr(), null());
+            let desktop = hwnd(win::desktop());
             let mut picture = 0;
             if desktop.is_null() || DwmRegisterThumbnail(self.window, desktop, &mut picture) < 0 {
                 return;
@@ -282,7 +282,6 @@ impl Stage {
 
     /// Keep getting mouse moves while a button is down, even outside the backdrop.
     pub fn capture(&self, on: bool) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
         unsafe {
             if on {
                 SetCapture(self.window);
@@ -405,7 +404,11 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => events::push(Event::MouseLeave),
             WM_LBUTTONDOWN => events::push(Event::MouseDown),
             WM_LBUTTONUP => events::push(Event::MouseUp),
+            WM_CAPTURECHANGED => events::push(Event::MouseLost),
             WM_LBUTTONDBLCLK => events::push(Event::DoubleClick),
+            WM_KEYDOWN if wp == VK_ESCAPE as usize => {
+                ReleaseCapture();
+            }
             WM_SETCURSOR => {
                 let pointer = POINTER.load(Ordering::Relaxed).cast_const();
                 let pointer = if pointer.is_null() {

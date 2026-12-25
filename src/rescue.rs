@@ -92,8 +92,8 @@ fn file() -> PathBuf {
     folder().join("windows.txt")
 }
 
-/// The first line has the process that wrote the file, and whether Windows' own edge docking was
-/// on. Then one line for each window.
+/// The first line has the process that wrote the file, and whether Windows' own snapping was on.
+/// Then one line for each window.
 pub fn save(places: &Places, snapping: bool) -> io::Result<()> {
     let mut text = format!("{} {}\n", std::process::id(), snapping as u8);
     for (w, p) in places {
