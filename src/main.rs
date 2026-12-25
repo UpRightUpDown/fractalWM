@@ -145,7 +145,8 @@ fn say(text: &str) {
             null_mut(),
             text.as_ptr(),
             wide("fractalWM").as_ptr(),
-            MB_SETFOREGROUND,
+            // Windows may refuse to give it the focus, and it would open below the backdrop then.
+            MB_SETFOREGROUND | MB_TOPMOST,
         );
     };
     if OWNER.load(Ordering::Relaxed) == 0 {
