@@ -131,7 +131,8 @@ impl Stage {
     }
 
     /// The desktop itself is a window, so its picture is the wallpaper and icons, always current.
-    fn show_wallpaper(&mut self) {
+    /// Explorer makes a new one when it restarts.
+    pub fn show_wallpaper(&mut self) {
         unsafe {
             let desktop = hwnd(win::desktop());
             let mut picture = 0;

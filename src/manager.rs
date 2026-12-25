@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use fractalwm::camera::Camera;
 use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, WindowId};
-use fractalwm::scene::{Drop, Fit, Scene, fit, float_home, float_place};
+use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -43,6 +43,12 @@ struct Window {
     home: Rect,
     /// Where it goes when FractalWM lets go of it.
     place: Place,
+    /// It is not where the user left it, so `home` and `place` say where that was. The user can
+    /// move the others at any time, so for those both are read again before they are used.
+    ours: bool,
+    /// It floats over a view without the Desktop, because the user opened or put it there. It
+    /// stays until the camera moves.
+    over: bool,
     min: (f64, f64),
     resizable: bool,
     how: How,
@@ -75,6 +81,7 @@ struct Drag {
     before: (Layout, Camera),
     /// The layout without the window, once it is clear that it is being moved.
     rest: Option<(Layout, Camera)>,
+    was_maximised: bool,
     resizing: bool,
     spot: Option<Drop>,
     since: Instant,
@@ -107,9 +114,6 @@ pub struct Manager {
     desktops: win::Desktops,
     /// The user is on another virtual desktop.
     suspended: bool,
-    /// Windows are where FractalWM put them. If not, only the bare Desktop shows, and the user
-    /// moves them freely.
-    arranged: bool,
     refocus: bool,
     reveal: Option<(Instant, WindowId)>,
     check_sizes: Option<Instant>,
@@ -118,8 +122,9 @@ pub struct Manager {
     restored: Option<(Instant, WindowId)>,
     wheel: Option<Instant>,
     told_locked: bool,
+    told_unsaved: bool,
     snapping: bool,
-    saved: Places,
+    saved: Option<Places>,
     tray: Tray,
 }
 
@@ -143,7 +148,6 @@ impl Manager {
             pressed: None,
             desktops: win::Desktops::new(),
             suspended: false,
-            arranged: false,
             refocus: false,
             reveal: None,
             check_sizes: None,
@@ -153,13 +157,14 @@ impl Manager {
             wheel: None,
             told_locked: false,
             snapping,
-            saved: Places::new(),
+            told_unsaved: false,
+            saved: None,
             tray: Tray::new(owner),
         };
         for w in win::stack() {
             manager.add(w);
         }
-        manager.save_places(true);
+        manager.save_places();
         // Windows' own snapping would grab a window that is dragged to the edge of the screen.
         win::set_snapping(false);
         manager
@@ -177,11 +182,7 @@ impl Manager {
     /// Put every window back where it was.
     pub fn quit(&mut self) {
         self.motion = None;
-        // On another virtual desktop the file already has what matters.
-        if !self.suspended {
-            self.save_places(true);
-        }
-        rescue::restore(Some(std::process::id()));
+        rescue::put_back(&self.places(), self.snapping);
         self.stage.hide();
     }
 
@@ -195,7 +196,9 @@ impl Manager {
         if self.drag.is_some() {
             self.follow_drag();
         }
-        if let Some((_, w)) = self.reveal.take_if(|(at, _)| due(*at)) {
+        if self.drag.is_none()
+            && let Some((_, w)) = self.reveal.take_if(|(at, _)| due(*at))
+        {
             self.reveal(w);
         }
         if self.check_desktops.take_if(|at| due(*at)).is_some() {
@@ -232,7 +235,10 @@ impl Manager {
             Event::Wheel(zoom_in) => self.wheel(zoom_in),
             Event::Window(kind, w) => self.window_event(kind, w),
             Event::ScreenChanged => self.screen_changed(),
-            Event::TaskbarCreated => self.tray.add(),
+            Event::TaskbarCreated => {
+                self.tray.add();
+                self.stage.show_wallpaper();
+            }
             Event::MouseMove => self.mouse_move(),
             Event::MouseLeave => {
                 if self.gap_drag.is_none() {
@@ -267,8 +273,13 @@ impl Manager {
                         window.how = How::Covered;
                     }
                     self.change(|l| l.set_hidden(w, true));
-                } else {
-                    self.remove(w);
+                } else if let Some(window) = self.windows.get_mut(&w) {
+                    window.how = How::Real;
+                    self.closed = Some(Instant::now());
+                    self.refocus = true;
+                    if self.motion.is_none() && self.stage.is_visible() {
+                        self.settle();
+                    }
                 }
             }
             EVENT_SYSTEM_MINIMIZEEND => {
@@ -276,7 +287,7 @@ impl Manager {
                     self.set_now(w, win::bounds(w));
                     self.change(|l| l.set_hidden(w, false));
                 } else {
-                    self.add(w);
+                    self.restored(w);
                 }
             }
             EVENT_OBJECT_SHOW => self.add(w),
@@ -295,7 +306,7 @@ impl Manager {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Shortcuts | Command::Elevate | Command::Quit => {}
+            Command::Shortcuts | Command::Quit => {}
             Command::FloatAll => self.change(|l| {
                 for w in l.windows() {
                     l.undock(w);
@@ -333,7 +344,8 @@ impl Manager {
     fn wheel(&mut self, zoom_in: bool) {
         // One turn of a wheel sends several of these, and a trackpad sends a stream.
         let wait = Duration::from_millis(200);
-        if !self.is_active() || self.wheel.is_some_and(|at| at.elapsed() < wait) {
+        let is_early = self.wheel.is_some_and(|at| at.elapsed() < wait);
+        if !self.is_active() || self.drag.is_some() || is_early {
             return;
         }
         self.wheel = Some(Instant::now());
@@ -355,7 +367,13 @@ impl Manager {
             return;
         }
         self.dpi = win::dpi();
-        self.area = area;
+        let before = std::mem::replace(&mut self.area, area);
+        for (&w, window) in &mut self.windows {
+            window.home = float_place(window.home, before, area).0;
+            window.min = smallest(w, window.resizable, self.dpi);
+            window.refused = 0;
+            window.icon = None;
+        }
         self.motion = None;
         self.stage.set_area(area);
         self.show(false);
@@ -368,13 +386,20 @@ impl Manager {
         let before = self.camera.at();
         f(&mut self.camera, &self.layout);
         if self.camera.at() != before {
+            self.leave_view();
             self.refocus = true;
             self.show(true);
         }
     }
 
+    /// What floats over a view stays behind when the camera moves on.
+    fn leave_view(&mut self) {
+        self.windows.values_mut().for_each(|w| w.over = false);
+    }
+
     fn change(&mut self, f: impl Fn(&mut Layout)) {
         if self.gap_drag.take().is_some() {
+            self.refocus = true;
             self.stage.capture(false);
         }
         // A window may close while another is being dragged. The drag's own copies need it too.
@@ -396,20 +421,13 @@ impl Manager {
         if self.windows.contains_key(&w) || !win::is_app_window(w) || win::is_locked(w) {
             return;
         }
-        let (bounds, own) = (win::bounds(w), win::smallest(w));
-        let resizable = win::is_resizable(w);
-        let min = if resizable {
-            (
-                own.0.max(USABLE.0 * self.dpi),
-                own.1.max(USABLE.1 * self.dpi),
-            )
-        } else {
-            (bounds.w, bounds.h)
-        };
+        let (bounds, resizable) = (win::bounds(w), win::is_resizable(w));
         let window = Window {
             home: bounds,
             place: Place::of(w),
-            min,
+            ours: false,
+            over: self.desktop_view().is_none(),
+            min: smallest(w, resizable, self.dpi),
             resizable,
             how: How::Real,
             now: bounds,
@@ -419,17 +437,38 @@ impl Manager {
         };
         self.windows.insert(w, window);
         self.recent.push(w);
-        if self.stage.is_visible() {
-            self.save_places(false);
+    }
+
+    /// A floating window is no longer minimised.
+    fn restored(&mut self, w: WindowId) {
+        // One that was minimised from the start is new to us.
+        self.add(w);
+        let is_over = self.desktop_view().is_none() && win::foreground() == w;
+        let Some(window) = self.windows.get_mut(&w) else {
+            return;
+        };
+        window.now = win::bounds(w);
+        window.over = is_over;
+        if window.ours || self.stage.is_visible() {
+            self.show(true);
         }
     }
 
-    fn remove(&mut self, w: WindowId) {
-        if self.windows.remove(&w).is_none() {
-            return;
-        }
+    fn forget(&mut self, w: WindowId) -> Option<Window> {
         self.recent.retain(|&r| r != w);
         self.reveal.take_if(|(_, r)| *r == w);
+        self.windows.remove(&w)
+    }
+
+    /// A window closed, or its app hid it, or it went to another virtual desktop.
+    fn remove(&mut self, w: WindowId) {
+        let Some(window) = self.forget(w) else {
+            return;
+        };
+        if window.ours {
+            // It may come back, and nothing else knows where it was.
+            window.place.apply(w);
+        }
         // Closed while it was being dragged. The others had made room for it.
         let dragged = self.drag.take_if(|d| d.window == w);
         let was_dragged = dragged.is_some();
@@ -446,6 +485,7 @@ impl Manager {
         } else if self.motion.is_none() && self.stage.is_visible() {
             self.settle();
         }
+        self.save_places();
     }
 
     fn set_now(&mut self, w: WindowId, now: Rect) {
@@ -515,7 +555,11 @@ impl Manager {
 
     /// Keep the keyboard on something the user can see.
     fn focus_in_view(&mut self) {
-        let real = |w: &WindowId| self.windows.get(w).is_some_and(|w| w.how == How::Real);
+        let real = |w: &WindowId| {
+            let window = self.windows.get(w).filter(|_| !win::is_minimised(*w));
+            window.is_some_and(|w| w.how == How::Real)
+        };
+        let is_over = |w: &WindowId| self.windows.get(w).is_some_and(|w| w.over);
         let alone = self.layout.window_of(self.camera.at());
         let now = top_owner(win::foreground());
         let is_ours = self.windows.contains_key(&now) || self.stage.owns(now);
@@ -524,18 +568,25 @@ impl Manager {
         } else {
             now != 0 && !win::is_shell(now)
         };
-        if is_good && alone.is_none_or(|w| w == now) {
+        if is_good && alone.is_none_or(|w| w == now || is_over(&now)) {
             return;
         }
         let next = alone.or_else(|| self.recent.iter().copied().find(real));
         if let Some(w) = next {
             win::activate(w);
         } else if !self.is_bare() {
-            // Nothing here takes typing. The backdrop ignores it, a covered window would not.
-            win::activate(self.stage.id());
+            // Nothing here takes typing. A covered window would.
+            self.focus_backdrop();
         } else {
             win::activate(win::desktop());
         }
+    }
+
+    /// The backdrop ignores the keyboard, apart from Esc during a drag.
+    fn focus_backdrop(&self) {
+        win::activate(self.stage.id());
+        // That also raises it above the windows in use.
+        self.restack();
     }
 
     // Showing
@@ -548,7 +599,7 @@ impl Manager {
     fn held(&self) -> Option<WindowId> {
         self.drag
             .as_ref()
-            .filter(|d| d.rest.is_some() || d.resizing)
+            .filter(|d| d.rest.is_some() || d.resizing || d.grip.is_some())
             .map(|d| d.window)
     }
 
@@ -561,6 +612,17 @@ impl Manager {
     /// The Desktop on its own is the user's real desktop, so there is no backdrop.
     fn is_bare(&self) -> bool {
         self.camera.at() == self.layout.desktop()
+    }
+
+    /// Where the Desktop is on the screen. None when the camera looks at something else.
+    fn desktop_view(&self) -> Option<Rect> {
+        if self.is_bare() {
+            return Some(self.area);
+        }
+        let desktop = self.layout.desktop();
+        let leaves = self.scene().leaves;
+        let (_, r) = leaves.into_iter().find(|(id, _)| *id == desktop)?;
+        r.intersects(&self.area).then_some(r)
     }
 
     fn targets(&self) -> Vec<Target> {
@@ -584,7 +646,7 @@ impl Manager {
                     Some(r) => self.docked(w, window, node, r),
                     None => continue,
                 },
-                None if win::is_cloaked(w) => continue,
+                None if win::is_cloaked(w) || win::is_minimised(w) => continue,
                 None => self.floating(w, window, pane),
             };
             out.push(target);
@@ -651,6 +713,14 @@ impl Manager {
     }
 
     fn floating(&self, window: WindowId, w: &Window, pane: Rect) -> Target {
+        if w.over {
+            return Target {
+                window,
+                to: w.now,
+                how: How::Real,
+                real: None,
+            };
+        }
         let pane = if self.is_bare() { self.area } else { pane };
         let (to, scale) = float_place(w.home, self.area, pane);
         if !self.is_bare() && !to.intersects(&self.area) {
@@ -662,7 +732,7 @@ impl Manager {
             };
         }
         if scale == 1.0 {
-            let real = (!win::is_maximised(window)).then_some((to, false));
+            let real = (!win::is_maximised(window)).then_some((to, w.resizable));
             return Target {
                 window,
                 to,
@@ -676,7 +746,7 @@ impl Manager {
             How::Picture
         };
         let real = (how == How::Picture && !win::is_maximised(window))
-            .then(|| (self.on_screen(w.home), false));
+            .then(|| (self.on_screen(w.home), w.resizable));
         Target {
             window,
             to,
@@ -698,21 +768,28 @@ impl Manager {
         if self.suspended {
             return;
         }
+        self.let_go();
         let is_moved = self.windows.values().any(|w| w.how != How::Real);
         if !self.stage.is_visible() && self.is_bare() && !is_moved {
+            self.save_places();
             return;
         }
-        if !self.arranged {
-            self.read_floating();
-            self.arranged = true;
-        }
+        self.read_places();
         let targets = self.targets();
+        for t in targets.iter().filter(|t| t.real.is_some()) {
+            if let Some(w) = self.windows.get_mut(&t.window) {
+                w.ours = true;
+            }
+        }
+        // Before anything moves, because FractalWM can be killed at any point after this.
+        self.save_places();
         if animate {
             self.start_motion(&targets);
         }
         for t in &targets {
             if let Some((to, resize)) = t.real {
-                if self.layout.node_of(t.window).is_some() && win::is_maximised(t.window) {
+                let is_docked = self.layout.node_of(t.window).is_some();
+                if is_docked && win::is_maximised(t.window) {
                     self.restored = Some((Instant::now(), t.window));
                     win::restore(t.window);
                 }
@@ -720,6 +797,7 @@ impl Manager {
             }
             if let Some(w) = self.windows.get_mut(&t.window) {
                 w.how = t.how;
+                w.over &= self.layout.node_of(t.window).is_none();
                 if w.asked != t.to {
                     w.asked = t.to;
                     w.refused = 0;
@@ -732,7 +810,6 @@ impl Manager {
                 }
             }
         }
-        self.save_places(false);
         if !animate {
             self.motion = None;
             self.settle();
@@ -795,7 +872,8 @@ impl Manager {
         self.restack();
         if self.is_bare() && self.held().is_none() {
             self.stage.hide();
-            self.arranged = false;
+            self.let_go();
+            self.save_places();
         } else {
             let mut pictures: Vec<_> = self
                 .windows
@@ -870,6 +948,8 @@ impl Manager {
 
     /// An app may refuse a size. Learn what it does accept, and lay out again with that.
     fn look_at_sizes(&mut self) {
+        self.let_go();
+        self.save_places();
         let mut again = false;
         let held = self.held();
         for (&w, window) in &mut self.windows {
@@ -898,6 +978,7 @@ impl Manager {
                     win::place(w, asked, true);
                     again = true;
                 }
+                (true, 1) if !win::answers(w) => again = true,
                 (true, 1) => {
                     window.refused = 3;
                     if is.w > asked.w + 4.0 {
@@ -925,34 +1006,66 @@ impl Manager {
 
     // Places
 
-    /// See where the windows that float are, before anything moves them.
-    fn read_floating(&mut self) {
-        // A window that is being dragged was read when the drag began.
+    /// A floating window that is home again is the user's to move. Its app may take a while to
+    /// get there, so this looks where it really is.
+    fn let_go(&mut self) {
         let held = self.held();
         for (&w, window) in &mut self.windows {
-            if self.layout.node_of(w).is_none() && Some(w) != held {
-                let bounds = win::bounds(w);
-                window.now = bounds;
-                window.home = bounds;
-                window.place = Place::of(w);
+            let is_sent_home = window.ours
+                && window.asked == window.home
+                && self.layout.node_of(w).is_none()
+                && Some(w) != held
+                && !win::is_minimised(w);
+            if is_sent_home && (win::is_maximised(w) || is_near(win::bounds(w), window.home)) {
+                window.ours = false;
             }
         }
     }
 
-    /// Only windows that FractalWM has moved. The user may move the others at any time, and those
-    /// must not jump back when it quits.
-    fn save_places(&mut self, always: bool) {
-        let is_moved = |w: WindowId| {
-            self.layout.node_of(w).is_some() || !self.is_bare() && !win::is_cloaked(w)
-        };
-        let places: Places = self
-            .windows
-            .iter()
-            .filter(|(w, _)| is_moved(**w))
-            .map(|(&w, window)| (w, window.place))
-            .collect();
-        if (always || places != self.saved) && rescue::save(&places, self.snapping).is_ok() {
-            self.saved = places;
+    /// See where the user left the windows that FractalWM has not moved.
+    fn read_places(&mut self) {
+        // A window that is being dragged was read when the drag began.
+        let held = self.held();
+        let mut away = Vec::new();
+        for (&w, window) in &mut self.windows {
+            if window.ours || Some(w) == held || win::is_minimised(w) {
+                continue;
+            }
+            if win::is_visible(w) && !win::is_on_main(w) {
+                away.push(w);
+                continue;
+            }
+            window.home = win::bounds(w);
+            window.asked = window.home;
+            window.place = Place::of(w);
+            if window.how == How::Real {
+                window.now = window.home;
+            }
+        }
+        // The other monitors are the user's own.
+        for w in away {
+            self.forget(w);
+        }
+    }
+
+    /// Where to put back the windows that FractalWM has moved.
+    fn places(&self) -> Places {
+        let ours = self.windows.iter().filter(|(_, window)| window.ours);
+        ours.map(|(&w, window)| (w, window.place)).collect()
+    }
+
+    fn save_places(&mut self) {
+        let places = self.places();
+        if self.saved.as_ref() == Some(&places) {
+            return;
+        }
+        if rescue::save(&places, self.snapping).is_ok() {
+            self.saved = Some(places);
+        } else if !std::mem::replace(&mut self.told_unsaved, true) {
+            let text = "If FractalWM is killed, your windows stay where they are at that moment. \
+                        Quitting it still puts them back.";
+            self.tray
+                .notice("FractalWM can't save where your windows were", text);
         }
     }
 
@@ -963,8 +1076,7 @@ impl Manager {
         if !self.windows.contains_key(&w) {
             if !self.told_locked && win::is_visible(w) && win::is_locked(w) {
                 self.told_locked = true;
-                let text = "Windows stops FractalWM from docking it, so it stays floating. To dock it, \
-                            right-click the FractalWM icon by the clock and choose Restart as administrator.";
+                let text = "Windows does not let FractalWM move it, so it stays floating.";
                 self.tray.notice("This window runs as administrator", text);
             }
             return;
@@ -972,12 +1084,12 @@ impl Manager {
         if self.suspended {
             return;
         }
-        if !self.arranged {
-            self.read_floating();
-        }
+        self.let_go();
+        self.read_places();
         self.drag = Some(Drag {
             window: w,
             from: win::bounds(w),
+            was_maximised: win::is_maximised(w),
             before: (self.layout.clone(), self.camera.clone()),
             rest: None,
             resizing: false,
@@ -997,6 +1109,7 @@ impl Manager {
         self.drag = Some(Drag {
             window: w,
             from: window.now,
+            was_maximised: false,
             before: (self.layout.clone(), self.camera.clone()),
             rest: None,
             resizing: false,
@@ -1009,7 +1122,7 @@ impl Manager {
         set_pointer(IDC_ARROW);
         self.settle();
         // So that Esc reaches the backdrop, and not the app that was in use.
-        win::activate(self.stage.id());
+        self.focus_backdrop();
     }
 
     /// Where the window or picture that is being dragged is now.
@@ -1037,8 +1150,7 @@ impl Manager {
             let same_size = (is.w - d.from.w).abs() < 2.0 && (is.h - d.from.h).abs() < 2.0;
             let moved = (is.x - d.from.x).hypot(is.y - d.from.y) > 8.0 * self.dpi;
             // A maximised window shrinks when it is dragged. That is still a move.
-            let was_maximised = d.from.w >= self.area.w && d.from.h >= self.area.h;
-            if !same_size && !was_maximised {
+            if !same_size && !d.was_maximised {
                 d.resizing = true;
             }
             if d.resizing {
@@ -1052,6 +1164,9 @@ impl Manager {
             layout.undock(d.window);
             camera.follow(&d.before.0, &layout);
             d.rest = Some((layout, camera));
+            if let Some(window) = self.windows.get_mut(&d.window) {
+                window.ours = true;
+            }
             let was_docked = self.layout.node_of(d.window).is_some();
             if was_docked {
                 (self.layout, self.camera) = d.rest.clone().expect("just set");
@@ -1101,16 +1216,17 @@ impl Manager {
             if self.layout.node_of(w).is_some() {
                 self.used(w);
                 self.show(true);
-            } else {
+            } else if is != d.from {
                 self.moved(w, is);
+                self.let_go();
+                self.save_places();
             }
             return;
         };
         if !win::is_on_main(w) {
             // The other monitors are the user's own.
             (self.layout, self.camera) = rest;
-            self.windows.remove(&w);
-            self.recent.retain(|&r| r != w);
+            self.forget(w);
             self.show(true);
             return;
         }
@@ -1123,7 +1239,10 @@ impl Manager {
             None => d.before,
             Some(spot) => with_drop(&d, Some(spot)),
         };
-        if spot == Some(Drop::Float) && !cancelled {
+        // Over a view without the Desktop, a window that floats stays where it is let go.
+        let is_free = self.is_bare() || self.desktop_view().is_none();
+        let stays = spot.is_none() && !was_docked && is_free;
+        if (spot == Some(Drop::Float) || stays) && !cancelled {
             let size = self.windows.get(&w).map(|w| (w.home.w, w.home.h));
             match size.filter(|_| d.grip.is_some()) {
                 Some((width, height)) => {
@@ -1139,36 +1258,25 @@ impl Manager {
         // On the bare Desktop a window that floats before and after is none of our business.
         if was_docked || self.stage.is_visible() || self.layout.node_of(w).is_some() {
             self.show(true);
+        } else {
+            self.let_go();
+            self.save_places();
         }
     }
 
     /// The user put a floating window somewhere.
     fn moved(&mut self, w: WindowId, to: Rect) {
-        let pane = if self.is_bare() {
-            self.area
-        } else {
-            let desktop = self.layout.desktop();
-            self.layout_place(desktop).unwrap_or(self.area)
-        };
-        let home = float_home(to, self.area, pane);
+        let view = self.desktop_view();
+        let home = float_home(to, self.area, view.unwrap_or(self.area));
         let Some(window) = self.windows.get_mut(&w) else {
             return;
         };
-        window.place = if self.stage.is_visible() {
-            rescue::moved(window.place, window.home, home)
-        } else {
-            Place::of(w)
-        };
+        window.place = rescue::moved(window.place, window.home, home);
         window.home = home;
         window.now = to;
-    }
-
-    fn layout_place(&self, id: NodeId) -> Option<Rect> {
-        self.scene()
-            .leaves
-            .iter()
-            .find(|(leaf, _)| *leaf == id)
-            .map(|(_, r)| *r)
+        window.asked = to;
+        window.ours = true;
+        window.over = view.is_none();
     }
 
     /// The user is dragging the border of a docked window, which is now at `to`. Move the gaps on
@@ -1226,6 +1334,7 @@ impl Manager {
         win::restore(w);
         self.set_now(w, win::bounds(w));
         self.camera.toggle(node, &self.layout);
+        self.leave_view();
         self.refocus = true;
         self.show(true);
     }
@@ -1324,6 +1433,7 @@ impl Manager {
                 before: self.layout.clone(),
             });
             self.stage.capture(true);
+            self.focus_backdrop();
         }
     }
 
@@ -1333,6 +1443,10 @@ impl Manager {
         self.stage.capture(false);
         if let Some((w, _)) = picture {
             self.end_drag(w);
+        }
+        if was_gap {
+            self.refocus = true;
+            self.settle();
         }
         if was_gap || picture.is_some() {
             return;
@@ -1353,7 +1467,11 @@ impl Manager {
     /// Esc, or something else that took the mouse in the middle of a drag. Put things back.
     fn mouse_lost(&mut self) {
         self.pressed = None;
-        self.gap_drag = None;
+        if let Some(g) = self.gap_drag.take() {
+            self.layout = g.before;
+            self.refocus = true;
+            self.show(false);
+        }
         if let Some(d) = self.drag.take_if(|d| d.grip.is_some()) {
             (self.layout, self.camera) = d.before;
             self.refocus = true;
@@ -1401,20 +1519,25 @@ impl Manager {
 /// The layout and camera with the dragged window dropped at `spot`.
 fn with_drop(d: &Drag, spot: Option<Drop>) -> (Layout, Camera) {
     let (mut layout, mut camera) = d.rest.clone().expect("only a window that moved is dropped");
-    let before = layout.clone();
-    match spot {
-        Some(Drop::Beside(node, side)) => {
-            layout.dock(d.window, node, side);
-            camera.follow(&before, &layout);
-        }
-        Some(Drop::Edge(side)) => {
-            let group = layout.dock_beside_group(d.window, camera.at(), side);
-            camera.follow(&before, &layout);
-            camera.widen(group);
-        }
-        Some(Drop::Float) | None => {}
+    if let Some(spot) = spot {
+        drop_window(&mut layout, &mut camera, d.window, spot);
     }
     (layout, camera)
+}
+
+/// The smallest size a window is still usable at.
+fn smallest(w: WindowId, resizable: bool, dpi: f64) -> (f64, f64) {
+    if !resizable {
+        let is = win::bounds(w);
+        return (is.w, is.h);
+    }
+    let own = win::smallest(w);
+    (own.0.max(USABLE.0 * dpi), own.1.max(USABLE.1 * dpi))
+}
+
+fn is_near(a: Rect, b: Rect) -> bool {
+    let sides = [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h];
+    sides.iter().all(|by| by.abs() <= 2.0)
 }
 
 /// Dialogs belong to a window, and are treated as part of it.

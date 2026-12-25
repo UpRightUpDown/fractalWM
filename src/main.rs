@@ -23,7 +23,6 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use events::{Command, Event};
@@ -96,6 +95,16 @@ const KEYS: [(u32, u16, Command, &str); 10] = [
 fn main() {
     // First, because the copy that puts windows back needs real pixels as well.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if win::is_elevated() {
+        // The saved places are in a folder that every program of this user can change. With
+        // administrator rights, those programs could use us to reach files they must not.
+        say(
+            "FractalWM does not run as administrator, because other programs could then use it to \
+             get those rights.\n\nStart it the normal way. Windows that run as administrator stay \
+             floating.",
+        );
+        return;
+    }
     let args: Vec<String> = std::env::args().collect();
     if let [_, flag, process] = args.as_slice()
         && flag == "--guard"
@@ -104,19 +113,8 @@ fn main() {
         return;
     }
     unsafe {
-        // A restart as administrator overlaps with the copy that is quitting, so wait a little.
-        let name = wide("FractalWM.Running");
-        let mut only = false;
-        for _ in 0..50 {
-            let lock = CreateMutexW(null(), 1, name.as_ptr());
-            if !lock.is_null() && GetLastError() != ERROR_ALREADY_EXISTS {
-                only = true;
-                break;
-            }
-            CloseHandle(lock);
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        if !only {
+        let lock = CreateMutexW(null(), 1, wide("FractalWM.Running").as_ptr());
+        if lock.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
     }
@@ -154,11 +152,6 @@ fn run(manager: &mut Manager) {
         while let Some(event) = events::next() {
             match event {
                 Event::Command(Command::Quit) => return,
-                Event::Command(Command::Elevate) => {
-                    if elevate() {
-                        return;
-                    }
-                }
                 Event::Command(Command::Shortcuts) => {
                     let keys = KEYS.map(|(.., text)| text).join("\n");
                     let mouse = "Alt+scroll: zoom in and out\n\
@@ -197,25 +190,6 @@ fn say(text: &str) {
     }
 }
 
-/// Start again with administrator rights. False when the user said no.
-fn elevate() -> bool {
-    let Ok(me) = std::env::current_exe() else {
-        return false;
-    };
-    let (verb, me) = (wide("runas"), wide(&me.to_string_lossy()));
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            me.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    result as usize > 32
-}
-
 fn make_owner() -> HWND {
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -249,13 +223,14 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         WHEEL => events::push(Event::Wheel(wp != 0)),
         tray::MESSAGE => match lp as u32 {
             WM_LBUTTONUP => events::push(Event::Command(Command::Everything)),
-            WM_RBUTTONUP => {
-                if let Some(command) = tray::menu(w) {
-                    events::push(Event::Command(command));
-                }
-            }
+            WM_RBUTTONUP => tray::menu(w),
             _ => {}
         },
+        WM_COMMAND => {
+            if let Some(command) = tray::command(wp & 0xffff) {
+                events::push(Event::Command(command));
+            }
+        }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => events::push(Event::ScreenChanged),
         // The user is signing out. Windows closes the apps itself.
         WM_ENDSESSION if wp != 0 => rescue::restore(None),

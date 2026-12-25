@@ -17,7 +17,6 @@ pub enum Command {
     Focused,
     FloatAll,
     Shortcuts,
-    Elevate,
     Quit,
 }
 

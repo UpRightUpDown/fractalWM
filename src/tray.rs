@@ -15,7 +15,7 @@ use crate::win::wide;
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
-const MENU: [Option<(&str, Command)>; 11] = [
+const MENU: [Option<(&str, Command)>; 9] = [
     Some(("Show everything\tCtrl+Alt+Space", Command::Everything)),
     Some(("This window on its own\tCtrl+Alt+Enter", Command::Focused)),
     Some(("Back\tCtrl+Alt+[", Command::Back)),
@@ -23,8 +23,6 @@ const MENU: [Option<(&str, Command)>; 11] = [
     None,
     Some(("Float all windows", Command::FloatAll)),
     Some(("Keyboard shortcuts", Command::Shortcuts)),
-    None,
-    Some(("Restart as administrator", Command::Elevate)),
     None,
     Some(("Quit FractalWM", Command::Quit)),
 ];
@@ -87,17 +85,13 @@ fn copy(text: &str, into: &mut [u16]) {
     }
 }
 
-/// Show the menu at the pointer and wait for a choice.
-pub fn menu(owner: HWND) -> Option<Command> {
+/// Show the menu at the pointer. Windows sends the choice to `owner` as `WM_COMMAND`.
+pub fn menu(owner: HWND) {
     unsafe {
         let menu = CreatePopupMenu();
         for (i, item) in MENU.iter().enumerate() {
             match item {
-                Some((text, command)) => {
-                    let useless = *command == Command::Elevate && IsUserAnAdmin() != 0;
-                    let flags = if useless { MF_GRAYED } else { MF_STRING };
-                    AppendMenuW(menu, flags, i + 1, wide(text).as_ptr())
-                }
+                Some((text, _)) => AppendMenuW(menu, MF_STRING, i + 1, wide(text).as_ptr()),
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, null()),
             };
         }
@@ -105,12 +99,14 @@ pub fn menu(owner: HWND) -> Option<Command> {
         GetCursorPos(&mut p);
         // Without this the menu stays open when the user clicks elsewhere.
         SetForegroundWindow(owner);
-        let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
-        let picked = TrackPopupMenu(menu, flags, p.x, p.y, 0, owner, null());
+        TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.x, p.y, 0, owner, null());
         DestroyMenu(menu);
-        MENU.get((picked as usize).checked_sub(1)?)?
-            .map(|(_, command)| command)
     }
+}
+
+/// What an item of the menu does.
+pub fn command(id: usize) -> Option<Command> {
+    MENU.get(id.checked_sub(1)?)?.map(|(_, command)| command)
 }
 
 /// A square split in half, with one half split again.

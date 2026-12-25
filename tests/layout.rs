@@ -118,26 +118,6 @@ fn undocking_gives_the_space_to_the_neighbours_and_drops_empty_levels() {
 }
 
 #[test]
-fn a_window_that_moves_lands_beside_a_target_whose_level_disappeared() {
-    let mut l = Layout::new();
-    l.dock(A, l.desktop(), Side::Left);
-    l.dock(B, node(&l, A), Side::Bottom);
-    l.dock(A, node(&l, B), Side::Bottom);
-    assert_eq!(at(&l, B), (0, 0, 600, 400));
-    assert_eq!(at(&l, A), (0, 400, 600, 400));
-    assert_eq!(l.windows(), vec![B, A]);
-}
-
-#[test]
-fn docking_a_window_beside_itself_changes_nothing() {
-    let mut l = Layout::new();
-    l.dock(A, l.desktop(), Side::Left);
-    let before = l.clone();
-    l.dock(A, node(&l, A), Side::Bottom);
-    assert_eq!(l, before);
-}
-
-#[test]
 fn a_minimised_window_lends_its_space_and_gets_it_back() {
     let mut l = Layout::new();
     l.dock(A, l.desktop(), Side::Left);

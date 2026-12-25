@@ -27,8 +27,10 @@ The first four know nothing about Windows and have ordinary tests. The rest is t
 ## Rules that keep windows safe
 
 - **No window is ever hidden.** A window that is out of view sits below the backdrop. If FractalWM dies, the backdrop goes with it and every window is still there.
+- **FractalWM tracks which windows it has moved.** A window it has not moved is the user's, so its place is read again just before the first move. A floating window that is back home is the user's again.
 - **The places of the windows are saved before anything moves**, in `%LOCALAPPDATA%\FractalWM\windows.txt`. A second copy of the program waits for the first to end. If the file is still there by then, it puts the windows back.
-- **Only windows that FractalWM moved are put back.** The user may have moved the others since.
+- **Only windows that FractalWM moved are put back.** The user may have moved the others since. A window that its app hides, or that goes to another virtual desktop, is put back at once.
+- **FractalWM does not run as administrator.** Its saved file and the program itself are in folders that any program of the user can change, and an administrator must not trust those. It could be offered again once an installer puts FractalWM in a protected folder.
 - **Windows' own snapping is off while FractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds whether it was on, and the second copy turns it back on after a kill.
 - **An app may refuse a size.** FractalWM asks twice, then learns the smallest size the app takes.
 
@@ -58,6 +60,6 @@ Pixels here are before display scaling.
 | Always | One step away |
 |---|---|
 | The windows | Shortcuts, in the menu |
-| Pictures of windows that don't fit | Restart as administrator, in the menu |
+| Pictures of windows that don't fit | Float all windows, in the menu |
 | The icon by the clock | |
 | The drop slot, only while dragging | |

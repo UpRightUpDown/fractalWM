@@ -203,12 +203,9 @@ impl Layout {
         }
     }
 
-    /// Dock `window` on one side of `target`, taking half its space. Next to a row or column that
-    /// runs the same way, it joins that row or column.
+    /// Dock `window`, which is not docked yet, on one side of `target`, taking half its space. Next
+    /// to a row or column that runs the same way, it joins that row or column.
     pub fn dock(&mut self, window: WindowId, target: NodeId, side: Side) {
-        let Some(target) = self.take_out(window, target) else {
-            return;
-        };
         let node = self.leaf(window);
         let split = self.next;
         if self.root.insert_beside(target, side, node, split) {
@@ -216,19 +213,15 @@ impl Layout {
         }
     }
 
-    /// Dock `window` along a whole edge of `group`, inside a space of the two of them. Returns
-    /// that space, so a camera on `group` can keep showing all of it.
+    /// Dock `window`, which is not docked yet, along a whole edge of `group`, inside a space of the
+    /// two of them. Returns that space, so a camera on `group` can keep showing all of it.
     pub fn dock_beside_group(&mut self, window: WindowId, group: NodeId, side: Side) -> NodeId {
-        let Some(group) = self.take_out(window, group) else {
-            return group;
-        };
         let node = self.leaf(window);
         let split = self.next;
         self.next += 1;
-        let g = self
-            .root
-            .find_mut(group)
-            .expect("take_out returns a node that is here");
+        let Some(g) = self.root.find_mut(group) else {
+            return group;
+        };
         if let Kind::Split { axis, children } = &mut g.kind
             && *axis == side.axis()
         {
@@ -351,18 +344,6 @@ impl Layout {
                 hidden: false,
             },
         }
-    }
-
-    /// Lift `window` out before it is docked again. Returns the target to use, which changes when
-    /// the target was a space that the window's leaving dissolved. None when there is nothing to do.
-    fn take_out(&mut self, window: WindowId, target: NodeId) -> Option<NodeId> {
-        let mut leaves = Vec::new();
-        self.root
-            .find(target)?
-            .each_leaf(&mut |n| leaves.push((n.id, n.window())));
-        let stays = leaves.iter().find(|(_, w)| *w != Some(window))?.0;
-        self.undock(window);
-        Some(if self.has(target) { target } else { stays })
     }
 }
 

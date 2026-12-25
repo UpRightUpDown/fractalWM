@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
+use std::ptr::null_mut;
 use std::{env, fs, io};
 
 use fractalwm::layout::{Rect, WindowId};
@@ -48,11 +49,22 @@ impl Place {
     }
 
     /// Put `w` back, unless its handle now belongs to another app's window.
-    fn apply(&self, w: WindowId) {
+    pub fn apply(&self, w: WindowId) {
         if win::process(w) != self.process {
             return;
         }
         let [left, top, right, bottom] = self.normal;
+        if !win::is_visible(w) {
+            // Only move it. Its app decides when to show it.
+            let (screen, area) = win::screen();
+            let (x, y) = (
+                left + (area.x - screen.x) as i32,
+                top + (area.y - screen.y) as i32,
+            );
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+            unsafe { SetWindowPos(hwnd(w), null_mut(), x, y, right - left, bottom - top, flags) };
+            return;
+        }
         let mut p = empty();
         let minimised = win::is_minimised(w);
         p.flags = WPF_ASYNCWINDOWPLACEMENT;
@@ -129,8 +141,8 @@ fn load() -> Option<(u32, Places, bool)> {
     Some((writer.parse().ok()?, places, snapping != "0"))
 }
 
-/// Put everything back that the file knows about. With a process, only if that one wrote it: after
-/// a restart as administrator the file already belongs to the next copy.
+/// Put everything back that the file knows about. With a process, only if that one wrote it: when
+/// FractalWM is started again at once, the file already belongs to the next copy.
 pub fn restore(from: Option<u32>) {
     let Some((writer, places, snapping)) = load() else {
         return;
@@ -138,7 +150,11 @@ pub fn restore(from: Option<u32>) {
     if from.is_some_and(|process| process != writer) {
         return;
     }
-    for (&w, place) in &places {
+    put_back(&places, snapping);
+}
+
+pub fn put_back(places: &Places, snapping: bool) {
+    for (&w, place) in places {
         place.apply(w);
     }
     win::set_snapping(snapping);

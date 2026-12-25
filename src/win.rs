@@ -6,17 +6,23 @@ use std::ptr::{null, null_mut};
 
 use fractalwm::layout::{Rect, WindowId};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT,
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint, MonitorFromWindow,
 };
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
+    TokenElevationTypeFull,
+};
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
+};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::GUID;
@@ -114,14 +120,17 @@ pub fn place(w: WindowId, to: Rect, resize: bool) {
     unsafe { SetWindowPos(hwnd(w), null_mut(), x, y, cx, cy, flags) };
 }
 
+/// Whether an app is there to do what it is told, or is too busy.
+pub fn answers(w: WindowId) -> bool {
+    let mut result = 0;
+    unsafe { SendMessageTimeoutW(hwnd(w), WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 30, &mut result) != 0 }
+}
+
 /// Put a window directly below `above`. An app that is busy gets there later, and by then it
 /// belongs below `later`.
 pub fn stack_below(w: WindowId, above: WindowId, later: WindowId) {
     unsafe {
-        let mut result = 0;
-        let (flags, wait) = (SMTO_ABORTIFHUNG, 30);
-        let answers = SendMessageTimeoutW(hwnd(w), WM_NULL, 0, 0, flags, wait, &mut result) != 0;
-        let (above, flags) = if answers {
+        let (above, flags) = if answers(w) {
             (above, 0)
         } else {
             (later, SWP_ASYNCWINDOWPOS)
@@ -129,6 +138,22 @@ pub fn stack_below(w: WindowId, above: WindowId, later: WindowId) {
         // File Explorer stays where it is unless its owner is left out of it.
         let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         SetWindowPos(hwnd(w), hwnd(above), 0, 0, 0, 0, flags);
+    }
+}
+
+/// Whether this copy has more rights than the user's other programs. When Windows makes no such
+/// difference for this user, it does not.
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let (mut kind, mut size): (TOKEN_ELEVATION_TYPE, u32) = (0, 0);
+        let what = TokenElevationType;
+        GetTokenInformation(token, what, (&raw mut kind).cast(), 4, &mut size);
+        CloseHandle(token);
+        kind == TokenElevationTypeFull
     }
 }
 

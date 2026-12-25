@@ -1,6 +1,7 @@
 //! What the camera shows: where each leaf goes on the screen and how it is drawn there.
 
-use crate::layout::{Gap, Layout, NodeId, Rect, Side};
+use crate::camera::Camera;
+use crate::layout::{Gap, Layout, NodeId, Rect, Side, WindowId};
 
 /// A window smaller than this, before display scaling, is only recognisable as an icon.
 const ICON_BELOW: (f64, f64) = (110.0, 76.0);
@@ -97,6 +98,24 @@ impl Scene {
         };
         let (side, part) = nearest_side(unit, ((point.0 - r.x) / r.w, (point.1 - r.y) / r.h));
         (part < EDGE_PART).then_some(Drop::Beside(id, side))
+    }
+}
+
+/// Dock `window`, which is not docked yet, where it was dropped, and keep it in view.
+pub fn drop_window(layout: &mut Layout, camera: &mut Camera, window: WindowId, spot: Drop) {
+    let before = layout.clone();
+    match spot {
+        Drop::Beside(node, side) if node != camera.at() => {
+            layout.dock(window, node, side);
+            camera.follow(&before, layout);
+        }
+        // Beside the only thing in view is along the edge of the view.
+        Drop::Beside(_, side) | Drop::Edge(side) => {
+            let group = layout.dock_beside_group(window, camera.at(), side);
+            camera.follow(&before, layout);
+            camera.widen(group);
+        }
+        Drop::Float => {}
     }
 }
 

@@ -23,6 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const EVERYTHING: usize = 0;
 const FOCUSED: usize = 9;
+/// Its number in the menu of the icon by the clock.
+const FLOAT_ALL: usize = 6;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -210,12 +212,24 @@ impl App {
         let state = unsafe { WaitForSingleObject(self.process, 0) };
         assert_eq!(
             state, WAIT_TIMEOUT,
-            "FractalWM stopped. Is another copy running?"
+            "FractalWM stopped. Is another copy running, or are you an administrator?"
         );
     }
 
     fn press(&self, shortcut: usize) {
         unsafe { PostMessageW(find("FractalWM.Owner").h(), WM_HOTKEY, shortcut, 0) };
+    }
+
+    fn pick(&self, item: usize) {
+        unsafe { PostMessageW(find("FractalWM.Owner").h(), WM_COMMAND, item, 0) };
+    }
+
+    /// The Desktop on its own, which is the real desktop without a backdrop.
+    fn show_the_desktop(&self) {
+        unsafe { PostMessageW(backdrop().h(), WM_LBUTTONDBLCLK, 0, 0) };
+        wait_until("the backdrop to go", || unsafe {
+            IsWindowVisible(backdrop().h()) == 0
+        });
     }
 
     fn quit(&self) {
@@ -297,6 +311,7 @@ fn docks_zooms_and_puts_everything_back() {
     // Starting moves nothing.
     let app = App::start(name);
     assert_eq!(all(), before);
+    assert!(!windows_docks(), "Windows would grab the windows we drag");
 
     // The first window takes the left half, and the backdrop is below it.
     a.drag_to_the_left_edge();
@@ -349,6 +364,57 @@ fn docks_zooms_and_puts_everything_back() {
     wait_until("every window to be back after quitting", is_back);
     assert!(!app.file().exists());
     assert_eq!(windows_docks(), docks);
+    drop(app);
+
+    // A docked window is off the screen while the Desktop is on its own. An app that hides it and
+    // shows it again gets it back where it was, and so does floating it from the menu.
+    let app = App::start(name);
+    a.drag_to_the_left_edge();
+    wait_until("the first to dock for the desktop", || {
+        a.edges()[0] - left < 30
+    });
+    app.show_the_desktop();
+    wait_until("the docked window to be away", || a.edges()[0] > right);
+    unsafe { ShowWindowAsync(a.h(), SW_HIDE) };
+    wait_until("the hidden window to be back", || {
+        is_near(a.edges(), before[0])
+    });
+    unsafe { ShowWindowAsync(a.h(), SW_SHOWNOACTIVATE) };
+    sleep(Duration::from_millis(500));
+    a.drag_to_the_left_edge();
+    wait_until("it to dock once more", || a.edges()[0] - left < 30);
+    app.show_the_desktop();
+    wait_until("it to be away once more", || a.edges()[0] > right);
+    app.pick(FLOAT_ALL);
+    wait_until("every window to be back after floating", is_back);
+
+    // Resizing a window that floats over one on its own leaves it there, also on the desktop.
+    b.drag_to_the_left_edge();
+    wait_until("the second to dock alone", || b.edges()[0] - left < 30);
+    app.press(FOCUSED);
+    wait_until("it to fill the screen", || {
+        is_near(b.edges(), [left, top, right, bottom])
+    });
+    let over = open_windows(desktop, vec![[320, 160, 900, 640]])[0];
+    sleep(Duration::from_millis(300));
+    over.tell(EVENT_SYSTEM_MOVESIZESTART);
+    sleep(Duration::from_millis(300));
+    let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(over.h(), null_mut(), 0, 0, 640, 520, flags) };
+    sleep(Duration::from_millis(300));
+    over.tell(EVENT_SYSTEM_MOVESIZEEND);
+    let put = over.edges();
+    app.press(EVERYTHING);
+    wait_until("the docked window to make room", || {
+        b.edges()[2] < right - 30
+    });
+    app.show_the_desktop();
+    wait_until("the resized window to be where it was put", || {
+        is_near(over.edges(), put)
+    });
+    unsafe { PostMessageW(over.h(), WM_CLOSE, 0, 0) };
+    app.quit();
+    wait_until("every window to be back again", is_back);
     drop(app);
 
     // Killed halfway, the other copy puts everything back.

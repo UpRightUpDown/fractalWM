@@ -1,5 +1,6 @@
+use fractalwm::camera::Camera;
 use fractalwm::layout::{Layout, NodeId, Rect, Side, WindowId};
-use fractalwm::scene::{Drop, Fit, Scene, fit, float_home, float_place};
+use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place};
 
 const AREA: Rect = Rect {
     x: 100.0,
@@ -10,6 +11,7 @@ const AREA: Rect = Rect {
 const GAP: f64 = 8.0;
 const A: WindowId = 1;
 const B: WindowId = 2;
+const C: WindowId = 3;
 
 fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { x, y, w, h }
@@ -141,4 +143,26 @@ fn where_a_dragged_window_lands() {
     assert_eq!(drop(712.0, 400.0), Some(Drop::Beside(d, Side::Left)));
     // Outside the area, as on another monitor.
     assert_eq!(drop(3000.0, 400.0), None);
+}
+
+#[test]
+fn a_dropped_window_is_in_view_with_what_was_there() {
+    let l = two();
+    let (a, desktop) = (l.node_of(A).unwrap(), l.desktop());
+    for at in [l.root(), a, desktop] {
+        let seen: Vec<_> = Scene::new(&l, at, AREA, GAP).leaves;
+        let seen: Vec<_> = seen.iter().filter(|(_, r)| r.intersects(&AREA)).collect();
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+            let beside = seen.iter().map(|(id, _)| Drop::Beside(*id, side));
+            for spot in beside.chain([Drop::Edge(side)]) {
+                let (mut after, mut camera) = (l.clone(), Camera::new(&l));
+                camera.go(at);
+                drop_window(&mut after, &mut camera, C, spot);
+                let s = Scene::new(&after, camera.at(), AREA, GAP);
+                for id in seen.iter().map(|(id, _)| *id).chain(after.node_of(C)) {
+                    assert!(place(&s, id).intersects(&AREA), "{spot:?} from {at:?}");
+                }
+            }
+        }
+    }
 }

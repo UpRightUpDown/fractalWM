@@ -23,7 +23,7 @@ Nothing moves when it starts. An icon appears by the clock. Right-click it for t
 | Nest a window | Drag it to an edge of a docked window that runs the other way |
 | Float a window again | Drag it onto the Desktop, the space where windows float |
 | Move a window that is a picture | Drag the picture. It docks the same way |
-| Call off a drag | Press Esc |
+| Call off a drag, of a window, a picture or a gap | Press Esc |
 | See everything, or go back | Ctrl+Alt+Space, or click the icon by the clock |
 | Go to a window | Click its picture |
 | Step out or in one level | Ctrl+Alt+Up or Down, or Alt and scroll |
@@ -41,7 +41,7 @@ Windows has its own snapping, at the edges of the screen and with the Windows ke
 - It works on the main monitor only. Windows on other monitors are left alone.
 - A layout is gone when you quit. Tab groups, saved views and layouts that survive a restart come next.
 - A layout belongs to the virtual desktop you made it on. FractalWM steps aside on the others.
-- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. "Restart as administrator" in the menu lifts that.
+- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. FractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
 
 ## Work on it
 
