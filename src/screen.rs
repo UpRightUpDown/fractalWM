@@ -57,6 +57,8 @@ pub struct Window {
     full: Option<Place>,
     /// What that was, and the tick at which it was seen to be over.
     lost: Option<(u32, Place)>,
+    /// Until then, Windows may still be giving it the size back that it had before Esc.
+    unsure: Option<Instant>,
     /// It floats over a view without the Desktop, because the user opened or put it there. It
     /// stays until the camera moves.
     over: bool,
@@ -656,6 +658,7 @@ impl Screen {
             ours: false,
             full: full(w),
             lost: None,
+            unsure: None,
             over: self.desktop_view().is_none(),
             min: smallest(w, resizable, self.dpi),
             resizable,
@@ -1430,6 +1433,7 @@ impl Screen {
                 && window.asked == window.home
                 && self.desk.layout.node_of(w).is_none()
                 && Some(w) != held
+                && window.unsure.is_none_or(|until| until <= Instant::now())
                 && !win::is_minimised(w);
             // One that was maximised may be as large as that and still not maximised again.
             let is_in_place = || !window.place.maximised && is_near(win::bounds(w), window.home);
@@ -1660,12 +1664,9 @@ impl Screen {
             } else {
                 if is != d.from {
                     self.moved(w, is);
-                } else if d.was_maximised
-                    && !win::is_maximised(w)
-                    && let Some(window) = self.desk.windows.get(&w)
-                {
+                } else if d.was_maximised && !win::is_maximised(w) {
                     // Cancelled at once. It gets its size back, as below.
-                    window.go_home(w);
+                    self.maximise_again(w);
                 }
                 self.let_go();
                 self.save_places();
@@ -1700,12 +1701,8 @@ impl Screen {
             .as_ref()
             .is_none_or(|c| c.before.0.node_of(w).is_none());
         let stays = spot.is_none() && !was_docked && was_floating && is_free;
-        if cancelled
-            && d.was_maximised
-            && let Some(window) = self.desk.windows.get(&w)
-        {
-            window.go_home(w);
-            self.check_sizes = Some(Instant::now() + Duration::from_millis(250));
+        if cancelled && d.was_maximised {
+            self.maximise_again(w);
         }
         if came.is_some() && (cancelled || spot.is_none() && !stays) {
             return came;
@@ -1732,6 +1729,19 @@ impl Screen {
             self.save_places();
         }
         None
+    }
+
+    /// After Esc. Windows can be so late with the size it gives back that this comes first, so look
+    /// again when that must be over.
+    fn maximise_again(&mut self, w: WindowId) {
+        let Some(window) = self.desk.windows.get_mut(&w) else {
+            return;
+        };
+        let now = Instant::now();
+        window.go_home(w);
+        window.unsure = Some(now + Duration::from_millis(200));
+        window.refused = 0;
+        self.check_sizes = Some(now + Duration::from_millis(250));
     }
 
     /// The user goes on with a drag on another monitor. Returns the drag and its window, with the

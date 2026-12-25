@@ -768,6 +768,30 @@ fn windows_come_back_in_the_state_they_were_in() {
     a.tell(EVENT_SYSTEM_MOVESIZEEND);
     wait_until("it to be maximised after Esc", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
+    // Windows can be so late with that size that the window was maximised again before it.
+    sleep(Duration::from_millis(500));
+    let size_back = || unsafe {
+        SetWindowPos(a.h(), null_mut(), x, y, right - x, bottom - y, flags);
+    };
+    a.tell(EVENT_SYSTEM_MOVESIZESTART);
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    a.move_to_the_left_edge();
+    app.hold_up(|| {
+        unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+        wait_until("it to be maximised early", is_maximised);
+        a.tell(EVENT_SYSTEM_MOVESIZEEND);
+    });
+    sleep(Duration::from_millis(60));
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("it to be small once more", || !is_maximised());
+    size_back();
+    wait_until("it to be maximised after a late Esc", is_maximised);
+    sleep(Duration::from_millis(500));
+    assert!(
+        is_maximised() && is_near(normal(a), small),
+        "{:?}",
+        normal(a)
+    );
     dock();
     // On its own it is as large as a maximised window, which must not pass for one.
     app.press(FOCUSED);
