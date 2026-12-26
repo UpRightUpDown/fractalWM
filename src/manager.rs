@@ -22,9 +22,6 @@ use crate::win::{self, Snapping};
 /// How long after it opened a window can still get its place in a saved layout. Later on, a title
 /// that happens to match must not pull away a window that is being used.
 const FRESH: Duration = Duration::from_secs(30);
-/// How long after a layout came back a window with another title can still get a place in it. The
-/// PC may be starting, and then the apps open one after another.
-const RETURNING: Duration = Duration::from_secs(600);
 /// By then, an app has opened its other windows too, and they have their titles.
 const SETTLED: Duration = Duration::from_secs(3);
 
@@ -105,7 +102,7 @@ impl Manager {
 
     /// Whether the user has no layout yet.
     pub fn is_new(&self) -> bool {
-        self.others.is_empty() && !self.screens.iter().any(Screen::is_active)
+        self.others.is_empty() && self.screens.iter().all(|s| s.desk.is_empty())
     }
 
     pub fn tray(&self) -> &Tray {
@@ -855,6 +852,7 @@ impl Manager {
                 found.push((id, w));
             }
         }
+        let certain: HashSet<_> = found.iter().map(|(id, _)| *id).collect();
         self.find_alike(&fresh, &open, &mut found);
         // Two monitors can want the same window. The one that it is on gets it.
         let is_elsewhere = |&(id, w): &(WindowId, WindowId)| {
@@ -879,7 +877,7 @@ impl Manager {
                 self.screens[j].adopt(w, window);
                 self.screens[i].save_places();
             }
-            self.screens[j].welcome(id, w);
+            self.screens[j].welcome(id, w, !certain.contains(&id));
             self.last = j;
             changed.extend([i, j]);
         }
@@ -895,7 +893,7 @@ impl Manager {
         found: &mut Vec<(WindowId, WindowId)>,
     ) {
         let returning = self.screens.iter().map(|s| &s.desk);
-        let returning = returning.filter(|desk| desk.since.elapsed() < RETURNING);
+        let returning = returning.filter(|desk| desk.is_returning());
         let mut waits: Vec<_> = returning
             .flat_map(|desk| desk.waiting.iter())
             .filter(|(id, k)| !found.iter().any(|(i, _)| i == *id) && !win::is_still_open(k))

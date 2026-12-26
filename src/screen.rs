@@ -37,6 +37,10 @@ const TEAR: f64 = 24.0;
 /// How long the pointer stays on something before its name shows.
 const HOVER: Duration = Duration::from_millis(500);
 
+/// How long after a layout came back a window with another title can still get a place in it. The
+/// PC may be starting, and then the apps open one after another.
+const RETURNING: Duration = Duration::from_secs(600);
+
 /// How many days a saved layout keeps the place of a window that does not come back.
 const KEEP: u32 = 30;
 
@@ -91,6 +95,8 @@ pub struct Window {
     pub known: Known,
     /// When it was first seen. None once the user has moved it.
     pub fresh: Option<Instant>,
+    /// It has the place of this saved window, only because it looks like it.
+    stands_for: Option<Known>,
 }
 
 struct Target {
@@ -299,6 +305,11 @@ impl Desk {
             views: self.camera.views.clone(),
             layout: self.layout.clone(),
         }
+    }
+
+    /// Whether it came back so recently that its windows may still open one after another.
+    pub fn is_returning(&self) -> bool {
+        self.since.elapsed() < RETURNING
     }
 
     pub fn is_empty(&self) -> bool {
@@ -750,6 +761,7 @@ impl Screen {
             refused: 0,
             known: win::known(w),
             fresh: Some(Instant::now()),
+            stands_for: None,
         };
         self.desk.windows.insert(w, window);
         self.desk.recent.push(w);
@@ -842,8 +854,22 @@ impl Screen {
         self.shared.closed.set(Some(Instant::now()));
         self.refocus = true;
         if was_dragged || self.desk.layout.node_of(w).is_some() {
-            self.change(|l| {
-                l.undock(w);
+            // An app can open with a window that only asks to sign in, or says that it starts. The
+            // place then waits for the next one.
+            let next = window.stands_for.filter(|_| self.desk.is_returning());
+            let next = next.map(|known| {
+                let id = saved::waiting_id();
+                self.desk.waiting.insert(id, known);
+                Tab {
+                    window: id,
+                    hidden: true,
+                }
+            });
+            self.change(|l| match next {
+                Some(tab) => l.replace(w, tab),
+                None => {
+                    l.undock(w);
+                }
             });
         } else if self.motion.is_none() && self.stage.is_visible() {
             self.settle();
@@ -1063,7 +1089,8 @@ impl Screen {
     /// as that when the taskbar hides itself.
     fn is_video(&self, w: WindowId) -> bool {
         let fills = self.desk.windows.get(&w).is_some_and(|w| w.fills);
-        win::is_fullscreen(w, self.all) && !(fills && win::is_maximised(w))
+        let is_large = fills && self.area == self.all && win::is_maximised(w);
+        win::is_fullscreen(w, self.all) && !is_large
     }
 
     /// Past the edge of the screen, where docked windows are while the Desktop is on its own.
@@ -1212,6 +1239,10 @@ impl Screen {
 
     pub fn show(&mut self, animate: bool) {
         self.grown = None;
+        // The user made it small, and this must not undo that.
+        if let Some((_, w)) = self.left.take() {
+            self.leave_full(w);
+        }
         self.let_go();
         // One can also come from a layout on another virtual desktop.
         let is_away = |w: &Window| w.how != How::Real || w.ours && w.asked != w.home;
@@ -1248,7 +1279,9 @@ impl Screen {
             let window = &self.desk.windows[&t.window];
             let is_home = |to| !is_docked && t.how == How::Real && to == window.home;
             let stays = t.real.is_some_and(|(to, _)| is_home(to)) && window.place.maximised;
-            let ends = is_full && !t.full && !stays && (is_docked || window.fills);
+            // It may still be on its way to being maximised.
+            let is_or_will = is_full || window.fills && window.told;
+            let ends = is_or_will && !t.full && !stays && (is_docked || window.fills);
             if ends {
                 win::restore(t.window);
             }
@@ -1369,7 +1402,8 @@ impl Screen {
                 let window = self.desk.windows.get(w);
                 window.is_some_and(|w| matches!(w.how, How::Picture | How::Icon))
             });
-            let mut pictures: Vec<_> = self.piled(How::Picture).collect();
+            let mut pictures = self.behind();
+            pictures.extend(self.piled(How::Picture));
             pictures.retain(|(w, _)| Some(*w) != self.held());
             pictures.extend(self.held_picture());
             self.stage.show_pictures(&pictures);
@@ -1380,6 +1414,27 @@ impl Screen {
         if std::mem::take(&mut self.refocus) {
             self.focus_in_view();
         }
+    }
+
+    /// What shows behind a window that has the screen to itself, once the user makes it small. Windows
+    /// does that at once, so pictures of the others are there already.
+    fn behind(&mut self) -> Vec<(WindowId, Rect)> {
+        let layout = &self.desk.layout;
+        let node = layout.sole(self.desk.camera.at());
+        let fills = |w: &WindowId| self.desk.windows.get(w).is_some_and(|w| w.fills);
+        let Some(full) = layout.window_of(node).filter(fills) else {
+            return Vec::new();
+        };
+        let camera = self.desk.camera.clone();
+        self.go_behind(node);
+        let mut targets = self.targets();
+        self.desk.camera = camera;
+        targets.retain(|t| {
+            let is_over = self.desk.windows[&t.window].over;
+            t.window != full && !t.back && !is_over && matches!(t.how, How::Real | How::Picture)
+        });
+        let place = |w| targets.iter().find(|t| t.window == w).map(|t| (w, t.to));
+        win::stack().into_iter().rev().filter_map(place).collect()
     }
 
     /// Put the backdrop below everything that is in use, and the rest below the backdrop. Only
@@ -1510,7 +1565,8 @@ impl Screen {
                 || self.desk.layout.node_of(w).is_none()
                 || win::is_minimised(w);
             let is_full = win::is_maximised(w);
-            let is_video = win::is_fullscreen(w, self.all) && !(window.fills && is_full);
+            let is_large = window.fills && self.area == self.all && is_full;
+            let is_video = win::is_fullscreen(w, self.all) && !is_large;
             if skip || is_video {
                 continue;
             }
@@ -1648,11 +1704,14 @@ impl Screen {
 
     // Layouts that come back
 
-    /// A window that the layout waited for is open.
-    pub fn welcome(&mut self, id: WindowId, window: WindowId) {
+    /// A window that the layout waited for is open, or one that is only `alike`.
+    pub fn welcome(&mut self, id: WindowId, window: WindowId, alike: bool) {
         let hidden = win::is_minimised(window);
         self.desk.layout.replace(id, Tab { window, hidden });
-        self.desk.waiting.remove(&id);
+        let known = self.desk.waiting.remove(&id);
+        if let Some(window) = self.desk.windows.get_mut(&window) {
+            window.stands_for = known.filter(|_| alike);
+        }
     }
 
     pub fn welcomed(&mut self) {
@@ -1670,7 +1729,7 @@ impl Screen {
         self.let_go();
         self.read_places();
         if let Some(window) = self.desk.windows.get_mut(&w) {
-            window.fresh = None;
+            (window.fresh, window.stands_for) = (None, None);
             // Windows makes it small at once, and that may have been seen before this.
             let lost = window
                 .lost
@@ -2077,7 +2136,7 @@ impl Screen {
         let was = window.full.is_some();
         window.look(w);
         let is = window.full.is_some();
-        if window.unsure.is_some_and(|until| until > Instant::now()) {
+        if node.is_some() && window.unsure.is_some_and(|until| until > Instant::now()) {
             // After Esc it is Windows that does this, and not the user.
             window.told |= window.fills != is;
         }
@@ -2126,6 +2185,16 @@ impl Screen {
         self.grown = Some(Instant::now() + Duration::from_millis(300));
     }
 
+    /// Move the camera from a window that has the screen to itself to the view that was there before.
+    fn go_behind(&mut self, node: NodeId) {
+        let from = self.desk.filled.map(|(_, from)| from);
+        let has_row = self.desk.layout.tabs(node).len() > 1;
+        // The row of tabs was there before, on the whole screen.
+        if !has_row || from.is_none_or(|from| self.desk.layout.sole(from) != node) {
+            self.desk.camera.leave(&self.desk.layout);
+        }
+    }
+
     /// The user made a window that had the screen to itself small again. Go back to the view that it
     /// has a place in.
     fn leave_full(&mut self, w: WindowId) {
@@ -2142,12 +2211,8 @@ impl Screen {
         if !is_small || !fills || self.drag.is_some() {
             return;
         }
-        let from = self.desk.filled.take().map(|(_, from)| from);
-        let has_row = self.desk.layout.tabs(node).len() > 1;
-        // The row of tabs was there before, on the whole screen.
-        if !has_row || from.is_none_or(|from| self.desk.layout.sole(from) != node) {
-            self.desk.camera.leave(&self.desk.layout);
-        }
+        self.go_behind(node);
+        self.desk.filled = None;
         self.leave_view();
         self.set_now(w, win::bounds(w));
         (self.claim, self.refocus) = (true, true);

@@ -40,7 +40,7 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **fractalWM does not run as administrator.** Its saved file and the program itself are in folders that any program of the user can change, and an administrator must not trust those. It could be offered again once an installer puts fractalWM in a protected folder.
 - **Windows' own snapping is off while fractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds how it was, and the second copy sets that again after a kill. Windows also needs this setting to let the user drag a maximised window by its title bar. So it is on while the window in use is maximised, and only snapping at the edges stays off then.
 - **A saved layout only takes a window that is certainly the same one**, once it has been back for 10 minutes. That is the same window of the same running program, or one whose program, class and title all match, while no other window that floats there and no other empty place does. A mark for unsaved changes and a count of messages in the title are left out. It has to happen within 30 seconds after the window opened, and never after the user moved it.
-- **In those 10 minutes, a window that looks like the saved one is enough.** Apps open again with other titles, and several windows of one app can look the same. fractalWM waits until no such window has opened for 3 seconds. Then the places go to windows with the same program file name and class: the ones with the most words of the title in common first, and the rest in order. A Store app has to share a word, because Windows shows them all with one program.
+- **In those 10 minutes, a window that looks like the saved one is enough.** Apps open again with other titles, and several windows of one app can look the same. fractalWM waits until no such window has opened for 3 seconds. Then the places go to windows with the same program file name and class: the ones with the most words of the title in common first, and the rest in order. A Store app has to share a word, because Windows shows them all with one program. When a window that got its place this way closes in that time, the place waits for the next one, because it may only have asked the user to sign in.
 - **A save that fails is tried again.** An antivirus scan can hold a file for a moment, and Windows doesn't let it change then. At the end, fractalWM waits up to three seconds for that, after the windows are back.
 - **A saved file is not trusted.** Other programs of the user can write to it. A layout that makes no sense is left out, and there are limits to the size of the file, the depth and the number of windows. Windows that are missing are hidden in the layout, so they take no space.
 - **A saved layout that can't be used is kept**, as `layouts.old`, because the next save would write over it.
@@ -58,11 +58,11 @@ A window is real when its space is at least 400 by 240, before display scaling, 
 
 ## A window on its own
 
-It is maximised the way Windows does it: no border, no gap, and the button that restores it. That holds for the user's own maximise button and for fractalWM's shortcuts. fractalWM keeps the size that the window had when it floats, and gives that back. Restoring the window goes back to the view the user came from. Pulling it down by its title bar takes it out of the layout, as it does without fractalWM.
+It is maximised the way Windows does it: no border, no gap, and the button that restores it. That holds for the user's own maximise button and for fractalWM's shortcuts. fractalWM remembers the size that the window had when it floats, and gives that back when it floats again or when fractalWM ends. Restoring the window goes back to the view the user came from. Pulling it down by its title bar takes it out of the layout. Like any docked window that is dragged out, it keeps the size of its place then.
 
 A window that can't be maximised fills the screen inside the gap instead. Tabs keep their row above them, until the user maximises one. That covers the row, and restoring it brings the row back.
 
-While the window grows, everything behind it stays as it was, so that nothing flashes.
+While the window grows, everything behind it stays as it was. While it has the screen, pictures of the view to go back to wait behind it. So nothing flashes in either direction.
 
 ## Monitors and virtual desktops
 

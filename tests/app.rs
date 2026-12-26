@@ -733,6 +733,13 @@ fn layouts_come_back() {
     unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
     let app = app.start_again();
     wait_until("the one that is left once more", || is_first(a));
+    // Its app opens with another window first, which gets the place, and leaves it behind.
+    let first = open(desktop, vec![("Sign in".into(), place)])[0];
+    wait_until("the first one to have the place", || {
+        is_first(first) && is_second(a)
+    });
+    unsafe { PostMessageW(first.h(), WM_CLOSE, 0, 0) };
+    wait_until("the one that is left, after the first", || is_first(a));
     let b = open(desktop, vec![("Untitled".into(), place)])[0];
     wait_until("it to have the place with another title", || {
         is_first(b) && is_second(a)
@@ -830,8 +837,18 @@ fn windows_come_back_in_the_state_they_were_in() {
     a.tell(EVENT_SYSTEM_MOVESIZEEND);
     wait_until("it to be maximised after Esc", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
-    // Windows can be so late with that size that the window was maximised again before it.
     sleep(Duration::from_millis(500));
+    // Then the user makes it small, and it stays so.
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("it to get small after Esc", || !is_maximised());
+    sleep(Duration::from_millis(500));
+    app.quit();
+    sleep(Duration::from_millis(300));
+    assert!(!is_maximised() && is_near(a.edges(), small_edges));
+    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+    wait_until("it to be maximised for the next one", is_maximised);
+    let app = app.start_again();
+    // Windows can be so late with that size that the window was maximised again before it.
     let size_back = || unsafe {
         SetWindowPos(a.h(), null_mut(), x, y, right - x, bottom - y, flags);
     };
