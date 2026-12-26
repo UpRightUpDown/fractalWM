@@ -73,7 +73,8 @@ impl Tray {
         self.owner
     }
 
-    /// A click on any notice opens the menu. Windows does not say which notice it was.
+    /// A click on any notice opens the menu. Windows does not say which notice it was. One without
+    /// words takes the last one away.
     pub fn notice(&self, title: &str, text: &str) {
         let mut data = self.data(NIF_INFO);
         copy(title, &mut data.szInfoTitle);

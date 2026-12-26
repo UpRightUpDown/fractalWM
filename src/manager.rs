@@ -339,6 +339,9 @@ impl Manager {
                     })
                     .collect();
                 self.menu_on = Some(s.name.clone());
+                // The last notice would cover the menu. Windows can also show it for so long that
+                // it is no longer true.
+                self.tray().notice("", "");
                 let picked = tray::menu(self.tray().owner(), &views, s.is_active());
                 if let Some(command) = picked {
                     events::push(Event::Picked(command));

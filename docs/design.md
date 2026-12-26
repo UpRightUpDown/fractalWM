@@ -112,7 +112,7 @@ Turning it off, or removing fractalWM, asks for permission once more and takes t
 
 One minute after the start and then once a day, fractalWM asks GitHub for the address of its newest release, which ends in the version. Nothing else is read from the answer. Only three plain numbers that are higher than its own count as a new version.
 
-The user hears about each version once. The menu shows it until it is installed, because a notice is easy to miss. A click on a notice opens the menu and does nothing else, because Windows does not say which notice was clicked. The menu item downloads the installer from fractalWM's own page on GitHub, over a connection that Windows checks, and opens it. If the download fails or stops halfway, nothing is opened and a notice says so.
+The user hears about each version once. The menu shows it until it is installed, because a notice is easy to miss. A click on a notice opens the menu and does nothing else, because Windows does not say which notice was clicked. Opening the menu takes the notice away, which would cover it. The menu item downloads the installer from fractalWM's own page on GitHub, over a connection that Windows checks, and opens it. If the download fails or stops halfway, nothing is opened and a notice says so.
 
 The installer is not signed, so whoever can publish a release on that page decides what runs. That is as it was when the user downloaded the file with a browser.
 
