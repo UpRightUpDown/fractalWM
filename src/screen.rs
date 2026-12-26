@@ -435,6 +435,8 @@ pub struct Screen {
     check_sizes: Option<Instant>,
     /// When to see whether the user really took a window out of its maximised state.
     left: Option<(Instant, WindowId)>,
+    /// When a window that the user maximised is done growing.
+    grown: Option<Instant>,
     wheel: Option<Instant>,
 }
 
@@ -471,6 +473,7 @@ impl Screen {
             redraw: None,
             check_sizes: None,
             left: None,
+            grown: None,
             wheel: None,
         }
     }
@@ -505,6 +508,7 @@ impl Screen {
             (self.desk.layout, self.desk.camera) = d.before;
         }
         (self.pressed, self.middle, self.reveal) = (None, None, None);
+        self.grown = None;
         self.unhover();
         self.stage.hide();
         std::mem::replace(&mut self.desk, next)
@@ -551,12 +555,13 @@ impl Screen {
         if let Some((_, w)) = self.left.take_if(|(at, _)| due(at)) {
             self.leave_full(w);
         }
+        if self.grown.take_if(due).is_some() {
+            self.show(false);
+        }
         let reveal = self.reveal.map(|(at, _)| at).filter(|_| !is_dragging);
         let left = self.left.map(|(at, _)| at);
-        [reveal, self.redraw, self.check_sizes, left, self.name_at]
-            .into_iter()
-            .flatten()
-            .min()
+        let others = [self.redraw, self.check_sizes, self.name_at, self.grown];
+        others.into_iter().chain([reveal, left]).flatten().min()
     }
 
     // Commands
@@ -1206,6 +1211,7 @@ impl Screen {
     }
 
     pub fn show(&mut self, animate: bool) {
+        self.grown = None;
         self.let_go();
         // One can also come from a layout on another virtual desktop.
         let is_away = |w: &Window| w.how != How::Real || w.ours && w.asked != w.home;
@@ -1587,6 +1593,7 @@ impl Screen {
         let held = self.held();
         for (&w, window) in &mut self.desk.windows {
             let is_sent_home = window.ours
+                && !window.fills
                 && window.asked == window.home
                 && self.desk.layout.node_of(w).is_none()
                 && Some(w) != held
@@ -2071,7 +2078,7 @@ impl Screen {
             Some(node) if is && !was && !window.fills && shows => self.fill(w, node),
             // An app that shows a video on the whole screen may do this on the way there.
             Some(_) if !is && window.fills => {
-                let soon = Instant::now() + Duration::from_millis(100);
+                let soon = Instant::now() + Duration::from_millis(50);
                 self.left.get_or_insert((soon, w));
             }
             // It floats, and stays in view as it is until the camera moves.
@@ -2097,11 +2104,12 @@ impl Screen {
         }
         if let Some(window) = self.desk.windows.get_mut(&w) {
             (window.now, window.can_fill) = (self.area, true);
+            (window.fills, window.refused) = (true, 0);
         }
         self.leave_view();
         (self.claim, self.refocus) = (true, true);
-        // Windows shows how it grows.
-        self.show(false);
+        // Windows shows how it grows. What it covers stays until it does.
+        self.grown = Some(Instant::now() + Duration::from_millis(300));
     }
 
     /// The user made a window that had the screen to itself small again. Go back to the view that it
