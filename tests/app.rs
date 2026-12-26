@@ -763,7 +763,15 @@ fn layouts_come_back() {
     });
     unsafe { PostMessageW(first.h(), WM_CLOSE, 0, 0) };
     wait_until("the one that is left, after the first", || is_first(a));
+    let second = open(desktop, vec![("Welcome".into(), place)])[0];
+    wait_until("the second one to have the place", || {
+        is_first(second) && is_second(a)
+    });
+    // This time the real one is open already when the other closes.
     let b = open(desktop, vec![("Untitled".into(), place)])[0];
+    sleep(Duration::from_millis(500));
+    assert!(is_near(b.edges(), floats) && is_first(second));
+    unsafe { PostMessageW(second.h(), WM_CLOSE, 0, 0) };
     wait_until("it to have the place with another title", || {
         is_first(b) && is_second(a)
     });

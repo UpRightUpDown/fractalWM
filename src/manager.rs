@@ -556,6 +556,8 @@ impl Manager {
             {
                 s.restore_layout(came.before);
             }
+            // Its place may wait again, and the next window of its app can be open already.
+            self.expect();
             return;
         }
         let mut desks = self.screens.iter_mut().flat_map(|s| s.desks.values_mut());

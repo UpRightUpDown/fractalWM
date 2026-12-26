@@ -2208,7 +2208,9 @@ impl Screen {
             .windows
             .get(&w)
             .is_some_and(|w| w.fills && !w.told);
-        if !is_small || !fills || self.drag.is_some() {
+        // Or the user has gone somewhere else since.
+        let is_there = self.desk.layout.sole(self.desk.camera.at()) == node;
+        if !is_small || !fills || !is_there || self.drag.is_some() {
             return;
         }
         self.go_behind(node);
