@@ -77,6 +77,6 @@ for ($i = 0; $i -lt 100 -and (Test-Path (Split-Path $exe)); $i++) { Start-Sleep 
 Assert-Stopped
 Assert 'the program is gone' (-not (Test-Path (Split-Path $exe)))
 Assert 'the helper is gone' (-not (Get-Process fractalwm-helper -ErrorAction Ignore) -and -not (Test-Path $helper))
-Assert 'its task is gone' (-not (Get-ScheduledTask -TaskPath '\fractalWM\' -ErrorAction Ignore))
+Assert 'its task is gone' (-not (Get-ScheduledTask -TaskName 'fractalWM*' -ErrorAction Ignore))
 Assert 'its saved files are gone' (-not (Test-Path $saved))
 Assert 'it does not start at sign-in' (-not (Get-ItemProperty $run).PSObject.Properties['fractalWM'])

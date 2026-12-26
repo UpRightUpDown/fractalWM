@@ -8,7 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::{Error, Read, Result, Write};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::process::exit;
 use std::ptr::null_mut;
@@ -17,7 +17,7 @@ use std::thread::{sleep, spawn};
 use std::time::Duration;
 
 use fractalwm::acts::{Act, SIZE, answers};
-use fractalwm::helper::{self, DONE, EXE, OTHER_USER, TASKS, VERSION};
+use fractalwm::helper::{self, DONE, EXE, OTHER_USER, TASK, VERSION};
 use fractalwm::layout::WindowId;
 use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Authorization::{
@@ -168,28 +168,36 @@ fn allowed(act: Act) -> Option<Act> {
         }
         act => act,
     };
+    let w = act.window();
     // An app that hides a window has its reasons.
-    let is_hidden = |w| unsafe { IsWindowVisible(w as _) == 0 };
-    let shows = matches!(act, Act::Show { w, .. } if is_hidden(w));
-    (is_app(act.window()) && !shows).then_some(act)
+    let is_visible = unsafe { IsWindowVisible(w as _) != 0 };
+    let is_fine = match act {
+        // The dialogs of an app go down with its window.
+        Act::Below { .. } => is_visible && is_plain(w),
+        Act::Show { .. } => is_visible && is_app(w),
+        Act::Place { .. } | Act::PutBack { .. } => is_app(w),
+    };
+    is_fine.then_some(act)
 }
 
-/// A whole window of an app, as fractalWM arranges them. The dialogs of an app, which ask the user
-/// things, have an owner.
+/// A whole window of an app, as fractalWM arranges them. The dialogs of an app have an owner.
 fn is_app(w: WindowId) -> bool {
     let h = w as _;
     unsafe {
         is_plain(w)
-            && GetAncestor(h, GA_ROOT) == h
             && GetWindow(h, GW_OWNER).is_null()
             && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
     }
 }
 
-/// Something next to a window that stays on top would stay on top too.
+/// Not a part of a window, and not one that stays on top: what is put next to that stays on top too.
 fn is_plain(w: WindowId) -> bool {
     let h = w as _;
-    unsafe { IsWindow(h) != 0 && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 }
+    unsafe {
+        IsWindow(h) != 0
+            && GetAncestor(h, GA_ROOT) == h
+            && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
+    }
 }
 
 // Coming and going
@@ -207,8 +215,11 @@ fn install(user: &str) -> Result<u32> {
     let folder = helper::folder()?;
     fs::create_dir_all(&folder)?;
     let (exe, task) = (folder.join(EXE), helper::task(user));
-    stop(&task)?;
-    patiently(|| fs::write(&exe, &program))?;
+    // Another user of this PC can have the same one, and it can be running.
+    if fs::read(&exe).ok().as_ref() != Some(&program) {
+        stop(&task)?;
+        patiently(|| fs::write(&exe, &program))?;
+    }
     // This has to be a file, and here no other program can change it before it is read.
     let file = folder.join("task.xml");
     let text: Vec<u8> = ['\u{feff}']
@@ -229,13 +240,15 @@ fn install(user: &str) -> Result<u32> {
 }
 
 fn remove() -> Result<u32> {
+    // The user said yes just now. fractalWM needs the helper once more, to put windows back.
+    wait_until_unused();
     let task = helper::task(&helper::user()?);
     stop(&task)?;
     // It may be gone already.
     let _ = helper::schtasks(&["/delete", "/f", "/tn", &task]);
     // Another user of this PC can have a task that needs the file.
-    let tasks = tasks_folder()?;
-    let is_needed = fs::read_dir(&tasks).is_ok_and(|mut all| all.next().is_some());
+    let is_task = |file: fs::DirEntry| file.file_name().to_string_lossy().starts_with(TASK);
+    let is_needed = fs::read_dir(tasks_folder()?)?.flatten().any(is_task);
     if !is_needed {
         let folder = helper::folder()?;
         let gone = || match fs::remove_file(folder.join(EXE)) {
@@ -245,19 +258,45 @@ fn remove() -> Result<u32> {
         patiently(gone)?;
         // Only when it is empty.
         let _ = fs::remove_dir(folder);
-        let _ = fs::remove_dir(tasks);
     }
     Ok(DONE)
 }
 
-/// Where Windows keeps the tasks of fractalWM.
+fn wait_until_unused() {
+    let Ok(pipe) = fs::OpenOptions::new().read(true).open(helper::pipe()) else {
+        return;
+    };
+    for _ in 0..50 {
+        // This one, and the one that waits for the next client.
+        let mut count = 0;
+        let handle = pipe.as_raw_handle();
+        let (none, zero) = (null_mut(), 0);
+        let done = unsafe {
+            GetNamedPipeHandleStateW(
+                handle,
+                none,
+                &mut count,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                zero,
+            )
+        };
+        if done == 0 || count <= 2 {
+            return;
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
+/// Where Windows keeps its tasks.
 fn tasks_folder() -> Result<std::path::PathBuf> {
     let mut folder = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) } as usize;
     let folder = String::from_utf16_lossy(folder.get(..n).unwrap_or_default());
     match folder.is_empty() {
         true => Err(Error::last_os_error()),
-        false => Ok(Path::new(&folder).join("Tasks").join(TASKS)),
+        false => Ok(Path::new(&folder).join("Tasks")),
     }
 }
 

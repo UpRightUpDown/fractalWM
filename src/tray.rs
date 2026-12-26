@@ -129,9 +129,9 @@ fn copy(text: &str, into: &mut [u16]) {
     }
 }
 
-/// Show the menu at the pointer. Windows sends the choice to `owner` as `WM_COMMAND`. Without
-/// anything docked there is no view to save.
-pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
+/// Show the menu at the pointer, and return the choice. Without anything docked there is no view to
+/// save.
+pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) -> Option<Command> {
     unsafe {
         let menu = CreatePopupMenu();
         let next = match update::next() {
@@ -156,7 +156,10 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
                 Some((text, command)) => {
                     let key = keys::key_of(*command).map(|key| format!("\t{key}"));
                     let text = wide(&(text.to_string() + &key.unwrap_or_default()));
-                    AppendMenuW(menu, MF_STRING | tick, i + 1, text.as_ptr())
+                    // Windows is asking for permission.
+                    let waits = *command == Command::Administrator && reach::is_busy();
+                    let state = if waits { MF_GRAYED } else { MF_STRING };
+                    AppendMenuW(menu, state | tick, i + 1, text.as_ptr())
                 }
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, null()),
             };
@@ -165,9 +168,11 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
         GetCursorPos(&mut p);
         // Without this the menu stays open when the user clicks elsewhere.
         SetForegroundWindow(owner);
-        TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.x, p.y, 0, owner, null());
+        let how = TPM_RIGHTBUTTON | TPM_RETURNCMD;
+        let picked = TrackPopupMenu(menu, how, p.x, p.y, 0, owner, null());
         // This takes the menus inside it along.
         DestroyMenu(menu);
+        command(picked as usize)
     }
 }
 

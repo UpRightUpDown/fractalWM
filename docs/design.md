@@ -97,7 +97,7 @@ fractalWM does everything itself first, and asks the helper only when Windows re
 
 - **It trusts nothing it is told.** Any program of the user can ask it something, so being asked by fractalWM would prove nothing. What keeps the user safe is how little it can do: move, resize, maximise, restore and restack.
 - **A request is seven numbers**, and one that makes no sense ends the conversation. It holds no text, file or command.
-- **It only touches whole windows of apps.** Dialogs, menus and windows that stay on top are left alone, and it never puts a window on top of everything.
+- **It only touches whole windows of apps.** Their dialogs only go down in the stack, together with their window. Windows that stay on top are left alone, and it never puts a window on top of everything.
 - **It reads nothing**: no settings, no saved file and nothing from the folder of fractalWM.
 - **It takes every DLL from Windows' own folder**, and needs none that Windows may not have. Windows looks for a missing one in folders that any program of the user can change.
 - **Only this user, on this PC, can reach it**, and programs with fewer rights than normal, such as a page in a browser, can't.
@@ -106,7 +106,7 @@ fractalWM does everything itself first, and asks the helper only when Windows re
 
 One risk stays. The file that asks for permission is next to fractalWM, where a harmful program of the user could replace it first. Windows would show the same question, because the file is not signed. Such a program can ask that question itself at any time, so it gains little. A certificate would solve it.
 
-Turning it off, or removing fractalWM, asks for permission once more and takes the helper, its folder and its task away. If fractalWM is killed, the second copy uses the helper to put administrator windows back.
+Turning it off, or removing fractalWM, asks for permission once more and takes the helper, its folder and its task away. fractalWM puts the administrator windows back after the user said yes, and the helper waits for that. A helper that doesn't answer for a second counts as gone. fractalWM starts it again, and then puts the windows where they belong. If fractalWM is killed, the second copy uses the helper to put administrator windows back.
 
 ## Updates
 

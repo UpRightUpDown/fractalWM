@@ -33,6 +33,13 @@ fn the_helper_reads_what_fractalwm_writes() {
     ] {
         assert_eq!(Act::read(&act.write()), Some(act));
     }
+    // Past the edge of several wide screens. Windows moves it as far as it can.
+    let at = |x| Act::Place {
+        w,
+        at: [x, 0],
+        size: None,
+    };
+    assert_eq!(Act::read(&at(38_400).write()), Some(at(32_767)));
 }
 
 #[test]

@@ -31,8 +31,8 @@ pub const DONE: u32 = 0;
 pub const OTHER_USER: u32 = 3;
 
 pub const EXE: &str = "fractalwm-helper.exe";
-/// The folder of the tasks, one for each user.
-pub const TASKS: &str = "fractalWM";
+/// The start of the name of its task. Each user has one.
+pub const TASK: &str = "fractalWM.Helper.";
 
 /// Every user who is signed in has their own.
 pub fn pipe() -> String {
@@ -42,7 +42,7 @@ pub fn pipe() -> String {
 }
 
 pub fn task(user: &str) -> String {
-    format!(r"\{TASKS}\{user}")
+    format!(r"\{TASK}{user}")
 }
 
 /// Where the helper lives. A program of the user can change what its environment says about this

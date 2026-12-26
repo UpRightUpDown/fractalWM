@@ -163,6 +163,16 @@ impl Act {
             }
         };
         let mut out = [0; SIZE];
+        // Windows does the same to a place that is too far away, such as one past the edge of
+        // several wide screens.
+        let numbers = match *self {
+            Act::Place { .. } | Act::PutBack { .. } => {
+                let [what, w, rest @ ..] = numbers;
+                let [a, b, c, d, e] = rest.map(|n| n.clamp(-FAR, FAR));
+                [what, w, a, b, c, d, e]
+            }
+            _ => numbers,
+        };
         for (to, n) in out.as_chunks_mut::<8>().0.iter_mut().zip(numbers) {
             *to = n.to_le_bytes();
         }

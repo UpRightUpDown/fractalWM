@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ask;
-use crate::events::{Command, Event};
+use crate::events::{self, Command, Event};
 use crate::keys;
 use crate::reach::{self, Trouble};
 use crate::rescue;
@@ -339,9 +339,15 @@ impl Manager {
                     })
                     .collect();
                 self.menu_on = Some(s.name.clone());
-                tray::menu(self.tray().owner(), &views, s.is_active());
-                let i = self.active();
-                self.screens[i].focus_in_view();
+                let picked = tray::menu(self.tray().owner(), &views, s.is_active());
+                if let Some(command) = picked {
+                    events::push(Event::Picked(command));
+                }
+                // Windows asks for permission in front only when the program that wants it is there.
+                if picked != Some(Command::Administrator) {
+                    let i = self.active();
+                    self.screens[i].focus_in_view();
+                }
             }
             Event::Helper => self.helper_changed(),
             Event::Update => {
@@ -418,15 +424,7 @@ impl Manager {
                     self.tray().notice(title, &e.to_string());
                 }
             }
-            Command::Administrator => {
-                let on = !reach::is_there();
-                if !on {
-                    self.call_off_drags();
-                    // Only the helper can put them back.
-                    self.let_go_of_locked();
-                }
-                reach::turn(self.tray().owner(), on);
-            }
+            Command::Administrator => reach::turn(self.tray().owner(), !reach::is_there()),
             Command::Update => update::install(self.tray().owner()),
             _ if !s.is_active() || is_dragging => {}
             Command::NameView => {
@@ -592,9 +590,28 @@ impl Manager {
 
     /// The helper for windows that run as administrator came, or it did not.
     fn helper_changed(&mut self) {
+        if reach::is_leaving() {
+            self.call_off_drags();
+            // Only the helper can put them back, and it waits for this.
+            self.let_go_of_locked();
+            reach::leave();
+            return;
+        }
         if reach::is_there() {
             self.add_all();
             self.welcome();
+        }
+        // What it was asked in the meantime did not happen.
+        if reach::was_lost() {
+            let screens = self.screens.iter_mut();
+            screens
+                .filter(|s| s.drag.is_none() && s.stage.is_visible())
+                .for_each(|s| s.show(false));
+        }
+        // The menu left the keyboard to Windows' question.
+        if win::foreground() == self.tray().owner() as WindowId {
+            let i = self.active();
+            self.screens[i].focus_in_view();
         }
         let (title, text) = match reach::trouble() {
             None => return,
@@ -611,6 +628,11 @@ impl Manager {
                 "The helper did not start",
                 "Administrator windows stay floating. Choose Dock administrator windows in the \
                  menu to try again.",
+            ),
+            Some(Trouble::Stays) => (
+                "The helper is still there",
+                "Windows did not let it go. Choose Dock administrator windows in the menu to try \
+                 again.",
             ),
         };
         self.tray().notice(title, text);
