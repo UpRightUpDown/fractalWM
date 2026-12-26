@@ -1461,16 +1461,19 @@ impl Screen {
                 None => {}
             }
         }
-        let above = lowest.unwrap_or(HWND_NOTOPMOST as WindowId);
-        if lowest.is_none() {
-            self.stage.show_below(above);
-        }
+        let above = match lowest {
+            Some(lowest) => self.stage.outlines_below(lowest),
+            None => {
+                self.stage.show_below(HWND_NOTOPMOST as WindowId);
+                self.stage.id()
+            }
+        };
         // From the bottom up, each directly below the same window, so that they keep their order.
         for &w in sink.iter().rev() {
-            win::stack_below(w, lowest.unwrap_or(self.stage.id()), self.stage.id());
+            win::stack_below(w, above, self.stage.id());
         }
         if lowest.is_some() {
-            self.stage.show_below(above);
+            self.stage.show();
         }
     }
 

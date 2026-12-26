@@ -258,13 +258,31 @@ impl Stage {
     /// Put the backdrop directly below `above`, or at one of the `HWND_` positions, and show it.
     /// The outlines go in between.
     pub fn show_below(&self, above: WindowId) {
+        self.outlines_below(above);
+        self.show();
+    }
+
+    /// Put only the outlines there, and return their window. Whatever goes below it now is below
+    /// the backdrop after `show`.
+    pub fn outlines_below(&self, above: WindowId) -> WindowId {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         STACKING.store(true, Ordering::Relaxed);
         unsafe {
-            SetWindowPos(self.marks, hwnd(above), 0, 0, 0, 0, flags);
-            let flags = flags | SWP_SHOWWINDOW;
-            SetWindowPos(self.window, self.marks, 0, 0, 0, 0, flags);
+            // Windows refuses a place below a window that runs as administrator. The backdrop would
+            // stay on top of everything then. Everything that is in use is above the bottom too.
+            if SetWindowPos(self.marks, hwnd(above), 0, 0, 0, 0, flags) == 0 {
+                SetWindowPos(self.marks, HWND_BOTTOM, 0, 0, 0, 0, flags);
+            }
         }
+        STACKING.store(false, Ordering::Relaxed);
+        self.marks as WindowId
+    }
+
+    /// Show the backdrop directly below the outlines.
+    pub fn show(&self) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        STACKING.store(true, Ordering::Relaxed);
+        unsafe { SetWindowPos(self.window, self.marks, 0, 0, 0, 0, flags) };
         STACKING.store(false, Ordering::Relaxed);
     }
 
