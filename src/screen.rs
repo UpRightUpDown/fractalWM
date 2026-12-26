@@ -1350,15 +1350,19 @@ impl Screen {
                 self.stage.show_below(held);
                 // The backdrop goes to the bottom when an administrator window is held, and then
                 // the windows that are out of view are above it too.
+                let all = win::is_refused(held);
+                let moving = |w: &WindowId| moves.iter().any(|(m, ..)| m == w);
                 let is_out = |w: &WindowId| {
-                    let window = self.desk.windows.get(&top_owner(*w));
-                    window.is_some_and(|w| w.how == How::Covered)
+                    let window = self.desk.windows.get(w);
+                    all && window.is_some_and(|w| w.how == How::Covered)
                 };
-                let mut covered = stack.clone();
-                covered.retain(|w| win::is_refused(held) && is_out(w) && self.can_sink(*w));
-                // From the bottom up, so that they keep their order.
-                let covered = covered.into_iter().rev();
-                for w in moves.iter().map(|(w, ..)| *w).chain(covered) {
+                let mut down = stack.clone();
+                down.retain(|w| {
+                    let owner = top_owner(*w);
+                    moving(w) || (moving(&owner) || is_out(&owner)) && self.can_sink(*w)
+                });
+                // From the bottom up, so that a dialog stays in front of its window.
+                for &w in down.iter().rev() {
                     win::stack_below(w, self.stage.id(), self.stage.id());
                 }
             }
