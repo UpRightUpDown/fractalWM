@@ -394,6 +394,10 @@ fn windows_docks() -> [bool; 2] {
     })
 }
 
+fn is_maximised(w: Win) -> bool {
+    unsafe { IsZoomed(w.h()) != 0 }
+}
+
 fn is_near(a: Edges, b: Edges) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 3)
 }
@@ -466,18 +470,20 @@ fn docks_zooms_and_puts_everything_back() {
         (a.edges()[0] - left - width / 3).abs() < 30
     });
 
-    // On its own, the window in use fills the screen and the others are covered.
+    // On its own, the window in use is maximised and the others are covered.
+    let fills = |w: Win| is_maximised(w) && is_near(w.edges(), [left, top, right, bottom]);
+    let column = b.edges();
+    let in_columns = || {
+        let is_small = [a, b, c].iter().all(|&w| !is_maximised(w));
+        is_small && is_near(b.edges(), column) && a.is_above(backdrop())
+    };
     app.press(FOCUSED);
-    wait_until("one window to fill the screen", || {
-        is_near(b.edges(), [left, top, right, bottom])
-    });
+    wait_until("one window to fill the screen", || fills(b));
     wait_until("the rest to be covered", || {
         b.is_above(backdrop()) && backdrop().is_above(a) && backdrop().is_above(c)
     });
     app.press(EVERYTHING);
-    wait_until("everything to be back in view", || {
-        b.edges()[2] - left < width / 2 && a.is_above(backdrop())
-    });
+    wait_until("everything to be back in view", in_columns);
 
     // A minimised window gives its space away, and gets it back.
     unsafe { ShowWindowAsync(b.h(), SW_MINIMIZE) };
@@ -489,10 +495,41 @@ fn docks_zooms_and_puts_everything_back() {
         a.edges()[0] - left > 60 && b.edges()[0] - left < 30
     });
 
-    // Maximising a docked window shows it on its own.
-    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
-    wait_until("the maximised window to be on its own", || {
-        is_near(a.edges(), [left, top, right, bottom]) && unsafe { IsZoomed(a.h()) == 0 }
+    // Maximising a docked window shows it on its own, and it stays maximised. Making it small again
+    // goes back, whichever way it got there.
+    let set = |w: Win, how| unsafe { ShowWindowAsync(w.h(), how) };
+    for with_the_keys in [false, true] {
+        wait_until("the columns", in_columns);
+        sleep(Duration::from_millis(500));
+        a.tell(EVENT_SYSTEM_FOREGROUND);
+        if with_the_keys {
+            app.press(FOCUSED);
+        } else {
+            set(a, SW_MAXIMIZE);
+        }
+        wait_until("the maximised window to be on its own", || {
+            fills(a) && backdrop().is_above(b)
+        });
+        sleep(Duration::from_millis(700));
+        assert!(fills(a), "it stays maximised");
+        set(a, SW_RESTORE);
+    }
+    wait_until("the columns after that", in_columns);
+    // It keeps that when it was minimised in between.
+    sleep(Duration::from_millis(500));
+    set(a, SW_MAXIMIZE);
+    wait_until("it to be maximised again", || {
+        fills(a) && backdrop().is_above(b)
+    });
+    sleep(Duration::from_millis(500));
+    set(a, SW_MINIMIZE);
+    wait_until("the others without it", || {
+        b.is_above(backdrop()) && !is_maximised(b)
+    });
+    sleep(Duration::from_millis(500));
+    set(a, SW_RESTORE);
+    wait_until("it to be maximised as it was", || {
+        fills(a) && backdrop().is_above(b)
     });
 
     // The user can change this meanwhile, and that has to last.
@@ -793,7 +830,7 @@ fn windows_come_back_in_the_state_they_were_in() {
         normal(a)
     );
     dock();
-    // On its own it is as large as a maximised window, which must not pass for one.
+    // On its own it is maximised as well, which must not pass for how the user had it.
     app.press(FOCUSED);
     wait_until("it to fill the screen", || {
         a.edges()[2] - left > full[2] - full[0] - 60
@@ -900,6 +937,24 @@ fn windows_share_a_place_as_tabs() {
     app.press(FOCUSED);
     wait_until("the tabs to fill the screen", || {
         a.edges()[2] == right && a.edges()[1] - top > 30
+    });
+    sleep(Duration::from_millis(500));
+    // Maximising a tab covers the row, and the next tab gets that too. After that the row is back.
+    let fills = |w: Win| is_maximised(w) && is_near(w.edges(), [left, top, right, bottom]);
+    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+    wait_until("the first tab to be maximised", || fills(a));
+    sleep(Duration::from_millis(500));
+    app.press(NEXT_TAB);
+    wait_until("the second tab to be maximised", || {
+        fills(b) && !is_maximised(a)
+    });
+    sleep(Duration::from_millis(500));
+    app.press(NEXT_TAB);
+    wait_until("the first one again", || fills(a) && !is_maximised(b));
+    sleep(Duration::from_millis(500));
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("the row to be back", || {
+        !is_maximised(a) && a.edges()[2] == right && a.edges()[1] - top > 30
     });
     sleep(Duration::from_millis(500));
     app.press(NEXT_TAB);

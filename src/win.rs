@@ -219,14 +219,20 @@ pub fn settled_bounds(w: WindowId) -> Rect {
     bounds(w)
 }
 
-/// All of a window when its visible part is `to`.
+/// All of a window that is not maximised, when its visible part is `to`.
 pub fn around(w: WindowId, to: Rect) -> RECT {
     let (o, f, to) = (outer(w), frame(w), to_rect(to));
+    let (mut top, mut thin) = (f.top - o.top, 0);
+    if is_maximised(w) {
+        // Then all of its frame is off the screen. Otherwise a thin line of that shows, and there
+        // is none above the title bar.
+        (top, thin) = (0, 1);
+    }
     RECT {
-        left: to.left - (f.left - o.left),
-        top: to.top - (f.top - o.top),
-        right: to.right + (o.right - f.right),
-        bottom: to.bottom + (o.bottom - f.bottom),
+        left: to.left - (f.left - o.left - thin).max(0),
+        top: to.top - top,
+        right: to.right + (o.right - f.right - thin).max(0),
+        bottom: to.bottom + (o.bottom - f.bottom - thin).max(0),
     }
 }
 
@@ -389,6 +395,16 @@ pub fn is_resizable(w: WindowId) -> bool {
     style(w) & WS_THICKFRAME != 0
 }
 
+/// Whether it has a button for that. The monitors a test pretends mean nothing to Windows, which
+/// would give the window all of the real one.
+pub fn can_maximise(w: WindowId) -> bool {
+    #[cfg(debug_assertions)]
+    if pretend::monitors().is_some() {
+        return false;
+    }
+    style(w) & WS_MAXIMIZEBOX != 0
+}
+
 pub fn is_topmost(w: WindowId) -> bool {
     ex_style(w) & WS_EX_TOPMOST != 0
 }
@@ -494,6 +510,14 @@ pub fn restore(w: WindowId) {
         return;
     }
     unsafe { ShowWindowAsync(hwnd(w), SW_SHOWNOACTIVATE) };
+}
+
+/// Windows also gives it the keyboard.
+pub fn maximise(w: WindowId) {
+    if events::has_ended() {
+        return;
+    }
+    unsafe { ShowWindowAsync(hwnd(w), SW_SHOWMAXIMIZED) };
 }
 
 pub fn cursor() -> (f64, f64) {

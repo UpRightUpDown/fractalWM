@@ -59,6 +59,12 @@ pub struct Window {
     full: Option<Place>,
     /// What that was, and the tick at which it was seen to be over.
     lost: Option<(u32, Place)>,
+    /// It is docked and has the screen to itself, so it should be maximised.
+    fills: bool,
+    /// We told it to be maximised, or not to be any more, and it is not that far yet.
+    told: bool,
+    /// Its app lets it be maximised.
+    can_fill: bool,
     /// Until then, Windows may still be giving it the size back that it had before Esc.
     unsure: Option<Instant>,
     /// It floats over a view without the Desktop, because the user opened or put it there. It
@@ -85,6 +91,8 @@ struct Target {
     window: WindowId,
     to: Rect,
     how: How,
+    /// It is maximised.
+    full: bool,
     /// Where the real window goes, and whether to resize it. None leaves it alone.
     real: Option<(Rect, bool)>,
     /// It is a tab behind another one.
@@ -226,6 +234,9 @@ pub struct Desk {
     pub waiting: HashMap<WindowId, Known>,
     /// What the camera showed when the layout was saved, until the windows there are back.
     resume: Option<NodeId>,
+    /// The tabs of which the user maximised one, so that it covers the row of tabs, and what the
+    /// camera showed before that.
+    filled: Option<(NodeId, NodeId)>,
 }
 
 impl Desk {
@@ -238,6 +249,7 @@ impl Desk {
             recent: Vec::new(),
             waiting: HashMap::new(),
             resume: None,
+            filled: None,
         }
     }
 
@@ -397,7 +409,8 @@ pub struct Screen {
     /// When to draw the tabs again, after a title changed.
     redraw: Option<Instant>,
     check_sizes: Option<Instant>,
-    restored: Option<(Instant, WindowId)>,
+    /// When to see whether the user really took a window out of its maximised state.
+    left: Option<(Instant, WindowId)>,
     wheel: Option<Instant>,
 }
 
@@ -430,7 +443,7 @@ impl Screen {
             reveal: None,
             redraw: None,
             check_sizes: None,
-            restored: None,
+            left: None,
             wheel: None,
         }
     }
@@ -498,8 +511,12 @@ impl Screen {
         if self.check_sizes.take_if(due).is_some() {
             self.look_at_sizes();
         }
+        if let Some((_, w)) = self.left.take_if(|(at, _)| due(at)) {
+            self.leave_full(w);
+        }
         let reveal = self.reveal.map(|(at, _)| at).filter(|_| !is_dragging);
-        [reveal, self.redraw, self.check_sizes]
+        let left = self.left.map(|(at, _)| at);
+        [reveal, self.redraw, self.check_sizes, left]
             .into_iter()
             .flatten()
             .min()
@@ -535,7 +552,10 @@ impl Screen {
             Command::Forward => self.look(|c, l| c.forward(l)),
             Command::Focused => {
                 let focused = self.focused_leaf();
-                self.look(|c, l| c.toggle(focused, l));
+                self.look(|c, l| match l.sole(c.at()) == focused {
+                    true => c.leave(l),
+                    false => c.go(focused),
+                });
             }
             Command::Tab(next) => {
                 let leaf = self.focused_leaf();
@@ -627,7 +647,7 @@ impl Screen {
         f(&mut self.desk.camera, &self.desk.layout);
         if self.desk.camera.at() != before {
             self.claim = true;
-            self.desk.resume = None;
+            (self.desk.resume, self.desk.filled) = (None, None);
             self.leave_view();
             self.refocus = true;
             self.show(true);
@@ -640,6 +660,12 @@ impl Screen {
     }
 
     fn change(&mut self, f: impl Fn(&mut Layout)) {
+        self.edit(f);
+        self.show(true);
+    }
+
+    /// The same, without showing it yet.
+    fn edit(&mut self, f: impl Fn(&mut Layout)) {
         if self.gap_drag.take().is_some() {
             self.refocus = true;
             self.stage.capture(false);
@@ -656,7 +682,6 @@ impl Screen {
             f(layout);
             camera.follow(&before, layout);
         }
-        self.show(true);
     }
 
     /// A window that is new to us, on this monitor.
@@ -668,8 +693,11 @@ impl Screen {
             ours: false,
             full: full(w),
             lost: None,
+            fills: false,
+            told: false,
+            can_fill: true,
             unsure: None,
-            over: self.desktop_view().is_none(),
+            over: self.desktop_view().is_none() || !self.is_bare() && win::is_maximised(w),
             min: smallest(w, resizable, self.dpi),
             resizable,
             how: How::Real,
@@ -716,6 +744,7 @@ impl Screen {
         let is_docked = self.desk.layout.node_of(w).is_some();
         if let Some(window) = self.desk.windows.get_mut(&w) {
             window.how = if is_docked { How::Covered } else { How::Real };
+            (window.fills, window.told) = (false, false);
         }
         if is_docked {
             self.change(|l| l.set_hidden(w, true));
@@ -725,9 +754,14 @@ impl Screen {
     }
 
     pub fn unminimised(&mut self, w: WindowId) {
-        if self.desk.layout.node_of(w).is_some() {
+        if let Some(node) = self.desk.layout.node_of(w) {
             self.set_now(w, win::bounds(w));
-            self.change(|l| l.set_hidden(w, false));
+            self.edit(|l| l.set_hidden(w, false));
+            if win::is_maximised(w) && self.drag.is_none() {
+                self.fill(w, node);
+            } else {
+                self.show(true);
+            }
             return;
         }
         let is_over = self.desktop_view().is_none() && win::foreground() == w;
@@ -947,7 +981,7 @@ impl Screen {
         let held = self.held();
         let mut out = Vec::new();
         for (&w, window) in &self.desk.windows {
-            if Some(w) == held || win::is_fullscreen(w, self.all) {
+            if Some(w) == held || self.is_video(w) {
                 continue;
             }
             let target = match self.desk.layout.node_of(w) {
@@ -958,6 +992,9 @@ impl Screen {
                         target.back = self.desk.layout.window_of(node) != Some(w);
                         if target.back && target.how != How::Away {
                             target.how = How::Covered;
+                        } else if self.is_full(w, window, node) {
+                            target.to = self.area;
+                            target.full = true;
                         }
                         target
                     }
@@ -969,6 +1006,22 @@ impl Screen {
             out.push(target);
         }
         out
+    }
+
+    /// Whether a docked window has the screen to itself. Tabs keep their row above them, until the
+    /// user maximises one.
+    fn is_full(&self, w: WindowId, window: &Window, node: NodeId) -> bool {
+        let is_alone = node == self.desk.layout.sole(self.desk.camera.at());
+        let has_row = self.desk.layout.tabs(node).len() > 1;
+        let is_filled = self.desk.filled.is_some_and(|(leaf, _)| leaf == node);
+        is_alone && (!has_row || is_filled) && window.can_fill && win::can_maximise(w)
+    }
+
+    /// Whether it is a video or a game that covers this monitor. A maximised window can be as large
+    /// as that when the taskbar hides itself.
+    fn is_video(&self, w: WindowId) -> bool {
+        let fills = self.desk.windows.get(&w).is_some_and(|w| w.fills);
+        win::is_fullscreen(w, self.all) && !(fills && win::is_maximised(w))
     }
 
     /// Past the edge of the screen, where docked windows are while the Desktop is on its own.
@@ -992,6 +1045,7 @@ impl Screen {
                 window,
                 to: r,
                 how: How::Away,
+                full: false,
                 real: Some((past, false)),
                 back: false,
             };
@@ -1001,6 +1055,7 @@ impl Screen {
                 window,
                 to: r,
                 how: How::Covered,
+                full: false,
                 real: None,
                 back: false,
             };
@@ -1018,6 +1073,7 @@ impl Screen {
                     window,
                     to: r,
                     how: How::Icon,
+                    full: false,
                     real: None,
                     back: false,
                 };
@@ -1039,6 +1095,7 @@ impl Screen {
             window,
             to,
             how,
+            full: false,
             real: Some((real, w.resizable)),
             back: false,
         }
@@ -1050,6 +1107,7 @@ impl Screen {
                 window,
                 to: w.now,
                 how: How::Real,
+                full: false,
                 real: None,
                 back: false,
             };
@@ -1061,16 +1119,20 @@ impl Screen {
                 window,
                 to,
                 how: How::Covered,
+                full: false,
                 real: None,
                 back: false,
             };
         }
+        // One that the user maximised stays so. One that had the screen to itself does not.
+        let is_free = w.fills || w.told || !win::is_maximised(window);
         if scale == 1.0 {
-            let real = (!win::is_maximised(window)).then_some((to, w.resizable));
+            let real = is_free.then_some((to, w.resizable));
             return Target {
                 window,
                 to,
                 how: How::Real,
+                full: false,
                 real,
                 back: false,
             };
@@ -1080,12 +1142,12 @@ impl Screen {
         } else {
             How::Picture
         };
-        let real = (how == How::Picture && !win::is_maximised(window))
-            .then(|| (self.on_screen(w.home), w.resizable));
+        let real = (how == How::Picture && is_free).then(|| (self.on_screen(w.home), w.resizable));
         Target {
             window,
             to,
             how,
+            full: false,
             real,
             back: false,
         }
@@ -1103,10 +1165,7 @@ impl Screen {
     /// Whether a video or a game that fills this monitor is in use.
     pub fn is_watching(&self) -> bool {
         let front = win::foreground();
-        win::is_fullscreen(front, self.all)
-            && !win::is_shell(front)
-            && !self.stage.owns(front)
-            && self.has(front)
+        self.is_video(front) && !win::is_shell(front) && !self.stage.owns(front) && self.has(front)
     }
 
     pub fn show(&mut self, animate: bool) {
@@ -1141,20 +1200,35 @@ impl Screen {
             self.start_motion(&targets);
         }
         for t in &targets {
-            if let Some((to, resize)) = t.real {
-                let is_docked = self.desk.layout.node_of(t.window).is_some();
-                if is_docked && win::is_maximised(t.window) {
-                    self.restored = Some((Instant::now(), t.window));
-                    win::restore(t.window);
+            let is_docked = self.desk.layout.node_of(t.window).is_some();
+            let is_full = win::is_maximised(t.window);
+            let window = &self.desk.windows[&t.window];
+            let is_home = |to| !is_docked && t.how == How::Real && to == window.home;
+            let stays = t.real.is_some_and(|(to, _)| is_home(to)) && window.place.maximised;
+            let ends = is_full && !t.full && !stays && (is_docked || window.fills);
+            if ends {
+                win::restore(t.window);
+            }
+            match t.real {
+                Some(_) if t.full && is_full => {}
+                Some(_) if t.full => {
+                    // Windows maximises it on the monitor that it is on.
+                    if window.how == How::Away || !self.has(t.window) {
+                        win::place(t.window, self.on_screen(window.home), window.resizable);
+                    }
+                    win::maximise(t.window);
                 }
-                let window = &self.desk.windows[&t.window];
-                if !is_docked && t.how == How::Real && to == window.home {
-                    window.go_home(t.window);
-                } else {
-                    win::place(t.window, to, resize);
-                }
+                Some((to, _)) if is_home(to) => window.go_home(t.window),
+                Some((to, resize)) => win::place(t.window, to, resize),
+                None => {}
             }
             if let Some(w) = self.desk.windows.get_mut(&t.window) {
+                if ends || t.full != is_full && t.full {
+                    w.told = true;
+                }
+                if w.fills != t.full {
+                    (w.fills, w.refused) = (t.full, 0);
+                }
                 w.how = t.how;
                 w.over &= self.desk.layout.node_of(t.window).is_none();
                 if w.asked != t.to {
@@ -1378,11 +1452,39 @@ impl Screen {
         for (&w, window) in &mut self.desk.windows {
             let skip = window.how != How::Real
                 || Some(w) == held
-                || !window.resizable
                 || self.desk.layout.node_of(w).is_none()
-                || win::is_maximised(w)
-                || win::is_fullscreen(w, self.all);
-            if skip {
+                || win::is_minimised(w);
+            let is_full = win::is_maximised(w);
+            let is_video = win::is_fullscreen(w, self.all) && !(window.fills && is_full);
+            if skip || is_video {
+                continue;
+            }
+            if window.fills != is_full {
+                match window.refused {
+                    // The user is changing it.
+                    _ if !window.told => {}
+                    0 => {
+                        window.refused = 1;
+                        let tell = if window.fills {
+                            win::maximise
+                        } else {
+                            win::restore
+                        };
+                        tell(w);
+                        again = true;
+                    }
+                    1 if !win::answers(w) => again = true,
+                    // Its place is as large as the screen then, so that is what it gets.
+                    _ => {
+                        window.can_fill = !window.fills;
+                        window.refused = if window.fills { 2 } else { 3 };
+                        window.told = false;
+                    }
+                }
+                continue;
+            }
+            window.told = false;
+            if is_full || !window.resizable {
                 continue;
             }
             let (is, asked) = (win::bounds(w), window.asked);
@@ -1443,7 +1545,8 @@ impl Screen {
                 && !win::is_minimised(w);
             // One that was maximised may be as large as that and still not maximised again.
             let is_in_place = || !window.place.maximised && is_near(win::bounds(w), window.home);
-            if is_sent_home && (win::is_maximised(w) || is_in_place()) {
+            let is_full = !window.told && win::is_maximised(w);
+            if is_sent_home && (is_full || is_in_place()) {
                 window.ours = false;
             }
         }
@@ -1712,7 +1815,11 @@ impl Screen {
             return came;
         }
         if cancelled && d.was_maximised {
-            self.send_home(w);
+            if was_docked {
+                self.doubt(w);
+            } else {
+                self.send_home(w);
+            }
         }
         if (spot == Some(Drop::Float) || stays) && !cancelled {
             let size = self.desk.windows.get(&w).map(|w| (w.home.w, w.home.h));
@@ -1741,14 +1848,20 @@ impl Screen {
     /// After a drag that comes to nothing. Windows can be so late with the size it gives back after
     /// Esc that this comes first, so look again when that must be over.
     fn send_home(&mut self, w: WindowId) {
+        if let Some(window) = self.desk.windows.get(&w) {
+            window.go_home(w);
+        }
+        self.doubt(w);
+    }
+
+    fn doubt(&mut self, w: WindowId) {
         let Some(window) = self.desk.windows.get_mut(&w) else {
             return;
         };
-        let now = Instant::now();
-        window.go_home(w);
-        window.unsure = Some(now + UNSURE);
+        let until = Instant::now() + UNSURE;
+        window.unsure = Some(until);
         window.refused = 0;
-        self.check_sizes = Some(now + UNSURE + Duration::from_millis(50));
+        self.check_sizes = Some(until + Duration::from_millis(50));
     }
 
     /// The user goes on with a drag on another monitor. Returns the drag and its window, with the
@@ -1883,26 +1996,91 @@ impl Screen {
         }
     }
 
-    /// A window moved. Maximising a docked one gives it the screen, and doing it again goes back.
+    /// A window moved, or it was maximised, or it is not any more.
     pub fn changed(&mut self, w: WindowId) {
-        if let Some(window) = self.desk.windows.get_mut(&w) {
-            window.look(w);
-        }
-        let recently = |(at, r): (Instant, WindowId)| r == w && at.elapsed().as_millis() < 500;
-        let Some(node) = self.desk.layout.node_of(w) else {
+        let is_bare = self.is_bare();
+        let node = self.desk.layout.node_of(w);
+        let shows = node.is_some_and(|id| self.desk.layout.tabs(id).contains(&w));
+        let Some(window) = self.desk.windows.get_mut(&w) else {
             return;
         };
-        if self.drag.is_some() || self.restored.is_some_and(recently) || !win::is_maximised(w) {
+        let was = window.full.is_some();
+        window.look(w);
+        let is = window.full.is_some();
+        if window.unsure.is_some_and(|until| until > Instant::now()) {
+            // After Esc it is Windows that does this, and not the user.
+            window.told |= window.fills != is;
+        }
+        if window.told {
+            window.told = window.fills != is;
             return;
         }
-        self.restored = Some((Instant::now(), w));
+        if self.drag.is_some() {
+            return;
+        }
+        match node {
+            Some(node) if is && !was && !window.fills && shows => self.fill(w, node),
+            // An app that shows a video on the whole screen may do this on the way there.
+            Some(_) if !is && window.fills => {
+                let soon = Instant::now() + Duration::from_millis(100);
+                self.left.get_or_insert((soon, w));
+            }
+            // It floats, and stays in view as it is until the camera moves.
+            None if is && !was && !is_bare => (window.over, window.now) = (true, self.area),
+            None if !is && was && window.over && self.desktop_view().is_some() => {
+                self.leave_view();
+                self.set_now(w, win::bounds(w));
+                self.show(true);
+            }
+            _ => {}
+        }
+    }
+
+    /// The user maximised a docked window, so it is all there is to see.
+    fn fill(&mut self, w: WindowId, node: NodeId) {
+        let from = self.desk.camera.at();
+        (self.reveal, self.desk.resume) = (None, None);
         self.desk.used(w);
-        win::restore(w);
-        self.set_now(w, win::bounds(w));
-        self.desk.camera.toggle(node, &self.desk.layout);
+        self.desk.layout.bring(w);
+        self.desk.filled = Some((node, from));
+        if self.desk.layout.sole(from) != node {
+            self.desk.camera.go(node);
+        }
+        if let Some(window) = self.desk.windows.get_mut(&w) {
+            (window.now, window.can_fill) = (self.area, true);
+        }
         self.leave_view();
-        self.refocus = true;
-        self.show(true);
+        (self.claim, self.refocus) = (true, true);
+        // Windows shows how it grows.
+        self.show(false);
+    }
+
+    /// The user made a window that had the screen to itself small again. Go back to the view that it
+    /// has a place in.
+    fn leave_full(&mut self, w: WindowId) {
+        let node = self.desk.layout.node_of(w);
+        let Some(node) = node.filter(|&id| self.desk.layout.window_of(id) == Some(w)) else {
+            return;
+        };
+        let is_small = !win::is_maximised(w) && !win::is_minimised(w) && !self.is_video(w);
+        let fills = self
+            .desk
+            .windows
+            .get(&w)
+            .is_some_and(|w| w.fills && !w.told);
+        if !is_small || !fills || self.drag.is_some() {
+            return;
+        }
+        let from = self.desk.filled.take().map(|(_, from)| from);
+        let has_row = self.desk.layout.tabs(node).len() > 1;
+        // The row of tabs was there before, on the whole screen.
+        if !has_row || from.is_none_or(|from| self.desk.layout.sole(from) != node) {
+            self.desk.camera.leave(&self.desk.layout);
+        }
+        self.leave_view();
+        self.set_now(w, win::bounds(w));
+        (self.claim, self.refocus) = (true, true);
+        self.show(false);
     }
 
     // The mouse on the backdrop
