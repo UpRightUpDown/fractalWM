@@ -82,7 +82,7 @@ pub fn news() -> Option<String> {
     }
 }
 
-/// Whether the last download failed, once.
+/// Whether the last update failed, once.
 pub fn has_failed() -> bool {
     take(&mut state().has_failed)
 }
@@ -137,8 +137,12 @@ pub fn install(owner: HWND) {
     drop(state);
     let owner = owner as isize;
     spawn(move || {
-        // The installer ends fractalWM. It comes to its own end first when something is wrong.
-        let done = fetch(&version).and_then(|mut setup| setup.wait());
+        // The installer ends fractalWM. It comes to its own end first when something is wrong, or
+        // when the user closes it.
+        let done = fetch(&version).and_then(|mut setup| match setup.wait()?.success() {
+            true => Ok(()),
+            false => Err(Error::other("the installer stopped")),
+        });
         let mut state = self::state();
         state.has_failed = done.is_err();
         state.next = Next::Found(version);

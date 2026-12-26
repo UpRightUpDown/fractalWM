@@ -8,7 +8,7 @@ use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::null;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{env, fs, io};
 
@@ -255,35 +255,73 @@ fn restore_now(from: Option<u32>) {
     put_back(&places, snapping);
 }
 
+/// Put all of these back at the end. The places of the ones that the helper should have put back stay
+/// in the file. The safety copy tries that again, and so does the next start.
 pub fn put_back(places: &Places, snapping: Snapping) {
+    let mut left = put_all(places);
+    win::set_snapping(snapping);
+    if !left.is_empty() && !helper::is_installed().unwrap_or(true) {
+        // Nothing will ever put them back.
+        left.clear();
+    }
+    let _ = patiently(100, || match left.is_empty() {
+        true => fs::remove_file(file()),
+        false => save(&left, snapping),
+    });
+    *left_over() = left;
+}
+
+/// Returns those that need the helper, when it is not there.
+fn put_all(places: &Places) -> Places {
     // Windows raises a window when it maximises it, so begin with the one at the bottom.
     let mut stack = win::stack();
     stack.retain(|w| places.contains_key(w));
-    let mut left = Vec::new();
-    let mut can_ask = true;
+    let mut left = Places::new();
+    let (mut can_ask, mut done) = (true, 0);
     // An app changes the size of a window that comes to a monitor with another scale. A window of
     // Windows Forms that is not maximised any more goes back to where it was before by itself.
-    // After that, both keep the size they get. It takes more tries when the helper ends halfway.
-    for i in 0..4 {
+    // After the second time, both keep the size they get. It takes more when the helper ends halfway.
+    for i in 0..5 {
         // The safety copy has not needed the helper for administrator windows until now.
         if can_ask && stack.iter().any(|&w| win::is_locked(w)) {
             can_ask = reach::start().is_ok();
         }
-        let from_the_bottom = stack.iter().rev().copied();
-        left = from_the_bottom.filter(|w| !places[w].apply(*w)).collect();
-        if stack.is_empty() || i > 0 && (left.is_empty() || !can_ask) {
+        let from_the_bottom = stack.iter().rev().map(|&w| (w, places[&w]));
+        left = from_the_bottom.filter(|(w, p)| !p.apply(*w)).collect();
+        done = if left.is_empty() { done + 1 } else { 0 };
+        if stack.is_empty() || done == 2 || i > 0 && !can_ask {
             break;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    win::set_snapping(snapping);
-    // Keep the places of the ones that the helper should have put back. The safety copy tries that
-    // again, and so does the next start.
-    if !left.is_empty() && helper::is_installed().unwrap_or(true) {
-        let places = left.iter().map(|w| (*w, places[w])).collect();
-        let _ = patiently(100, || save(&places, snapping));
-    } else {
-        let _ = patiently(100, || fs::remove_file(file()));
+    left
+}
+
+/// Where windows belong that fractalWM no longer arranges, but could not put back without the helper.
+static LEFT: LazyLock<Mutex<Places>> = LazyLock::new(Mutex::default);
+
+fn left_over() -> MutexGuard<'static, Places> {
+    LEFT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// These belong in the file with the others.
+pub fn left() -> Places {
+    left_over().clone()
+}
+
+/// Put one window back, now or when the helper is there again.
+pub fn let_go(w: WindowId, place: Place) {
+    if !place.apply(w) {
+        left_over().insert(w, place);
+    }
+}
+
+/// Put back what was left over.
+pub fn finish() {
+    let places = left();
+    if !places.is_empty() {
+        let left = put_all(&places);
+        *left_over() = left;
     }
 }
 

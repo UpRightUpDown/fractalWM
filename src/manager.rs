@@ -362,7 +362,7 @@ impl Manager {
                 }
                 if update::has_failed() {
                     let text = "Nothing changed. Try it again later from the menu.";
-                    self.tray().notice("The new version did not arrive", text);
+                    self.tray().notice("fractalWM did not update", text);
                 }
             }
             Event::Named => {
@@ -598,12 +598,14 @@ impl Manager {
     fn helper_changed(&mut self) {
         if reach::is_leaving() {
             self.call_off_drags();
-            // Only the helper can put them back, and it waits for this.
+            // Only the helper can put them back, and it waits for this. It can have been gone.
             self.let_go_of_locked();
+            self.finish();
             reach::leave();
             return;
         }
         if reach::is_there() {
+            self.finish();
             self.add_all();
             self.welcome();
         }
@@ -642,6 +644,12 @@ impl Manager {
             ),
         };
         self.tray().notice(title, text);
+    }
+
+    /// Put back the windows that had to wait for the helper.
+    fn finish(&mut self) {
+        rescue::finish();
+        self.screens.iter().for_each(Screen::save_places);
     }
 
     /// Put the windows that run as administrator back where they were, and leave them alone.

@@ -20,7 +20,7 @@ use fractalwm::acts::{Act, SIZE, answers};
 use fractalwm::helper::{self, DONE, EXE, LET_GO, OTHER_USER, TASK, VERSION};
 use fractalwm::layout::WindowId;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -246,17 +246,24 @@ fn install(user: &str) -> Result<u32> {
 }
 
 fn remove() -> Result<u32> {
-    wait_for_fractalwm();
-    let task = helper::task(&helper::user()?);
+    if !has_let_go() {
+        return Err(Error::other("fractalWM still needs it"));
+    }
+    let user = helper::user()?;
+    let task = helper::task(&user);
     stop(&task)?;
     // It may be gone already, and only then may this fail.
     let _ = helper::schtasks(&["/delete", "/f", "/tn", &task]);
-    if helper::schtasks(&["/query", "/tn", &task])? {
-        return Err(Error::other("Windows kept the task"));
-    }
     // Another user of this PC can have a task that needs the file.
-    let is_task = |file: fs::DirEntry| file.file_name().to_string_lossy().starts_with(TASK);
-    let is_needed = fs::read_dir(tasks_folder()?)?.flatten().any(is_task);
+    let mut is_needed = false;
+    for file in fs::read_dir(tasks_folder()?)? {
+        let name = file?.file_name();
+        let of = name.to_string_lossy().strip_prefix(TASK).map(String::from);
+        if of.as_ref() == Some(&user) {
+            return Err(Error::other("Windows kept the task"));
+        }
+        is_needed |= of.is_some();
+    }
     if !is_needed {
         let folder = helper::folder()?;
         let gone = || match fs::remove_file(folder.join(EXE)) {
@@ -272,13 +279,15 @@ fn remove() -> Result<u32> {
 
 /// The user said yes just now, and fractalWM needs the helper once more, to put windows back. The
 /// uninstaller comes here after fractalWM has ended, and then there is nothing to wait for.
-fn wait_for_fractalwm() {
+fn has_let_go() -> bool {
     unsafe {
         let event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(LET_GO).as_ptr());
-        if !event.is_null() {
-            WaitForSingleObject(event, 5_000);
-            CloseHandle(event);
+        if event.is_null() {
+            return true;
         }
+        let result = WaitForSingleObject(event, 15_000);
+        CloseHandle(event);
+        result == WAIT_OBJECT_0
     }
 }
 

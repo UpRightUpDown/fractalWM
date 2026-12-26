@@ -181,15 +181,15 @@ pub fn turn(owner: HWND, on: bool) {
         true => helper::user().map(|user| format!("--install {user}")),
         false => Ok("--remove".into()),
     };
-    if !on {
-        // SAFETY: the handle is new and nothing else has it.
-        let event = unsafe {
-            let event = CreateEventW(null(), 1, 0, wide(LET_GO).as_ptr());
-            (!event.is_null()).then(|| OwnedHandle::from_raw_handle(event))
-        };
-        *HAS_LET_GO.lock().unwrap_or_else(PoisonError::into_inner) = event;
-    }
     in_the_background(owner, move || {
+        if !on {
+            // SAFETY: the handle is new and nothing else has it.
+            let event = unsafe {
+                let event = CreateEventW(null(), 1, 0, wide(LET_GO).as_ptr());
+                (!event.is_null()).then(|| OwnedHandle::from_raw_handle(event))
+            };
+            *HAS_LET_GO.lock().unwrap_or_else(PoisonError::into_inner) = event;
+        }
         // It may still be there, while fractalWM no longer uses it.
         let said_yes = || {
             if !on {

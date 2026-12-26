@@ -15,7 +15,6 @@ mod tray;
 mod update;
 mod win;
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -87,8 +86,10 @@ fn main() {
     }
     // Hear about signing out before the other apps close, while the layout is still whole.
     unsafe { SetProcessShutdownParameters(0x3ff, 0) };
-    // Without the file, being killed would leave them scattered too.
-    let saved = rescue::patiently(100, || rescue::save(&HashMap::new(), win::snapping()));
+    // Without the file, being killed would leave them scattered too. Some may still wait for the
+    // helper since the last time.
+    let left = rescue::left();
+    let saved = rescue::patiently(100, || rescue::save(&left, win::snapping()));
     if let Err(e) = saved {
         say(&format!(
             "fractalWM can't save its files, so it did not start.\n\n{e}"

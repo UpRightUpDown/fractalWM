@@ -188,8 +188,9 @@ impl Shared {
 
     /// Where to put back the windows that fractalWM has moved.
     pub fn places(&self) -> Places {
-        let places = self.places.borrow();
-        places.values().flatten().map(|(&w, &p)| (w, p)).collect()
+        let mut all = rescue::left();
+        all.extend(self.places.borrow().values().flatten());
+        all
     }
 
     /// Note the places on one monitor, and save them all when that changes something.
@@ -1355,8 +1356,10 @@ impl Screen {
                     let window = self.desk.windows.get(&top_owner(*w));
                     window.is_some_and(|w| w.how == How::Covered)
                 };
-                let covered = stack.iter().copied().filter(is_out);
-                let covered = covered.filter(|_| win::is_refused(held));
+                let mut covered = stack.clone();
+                covered.retain(|w| win::is_refused(held) && is_out(w) && self.can_sink(*w));
+                // From the bottom up, so that they keep their order.
+                let covered = covered.into_iter().rev();
                 for w in moves.iter().map(|(w, ..)| *w).chain(covered) {
                     win::stack_below(w, self.stage.id(), self.stage.id());
                 }
@@ -1445,19 +1448,24 @@ impl Screen {
         win::stack().into_iter().rev().filter_map(place).collect()
     }
 
+    /// Whether a window can be in the way of others. One that stays on top would not do that any more
+    /// after it went down.
+    fn can_sink(&self, w: WindowId) -> bool {
+        !self.stage.owns(w)
+            && win::is_visible(w)
+            && !win::is_minimised(w)
+            && !win::is_topmost(w)
+            && !win::is_shell(w)
+            && !win::is_cloaked(w)
+    }
+
     /// Put the backdrop below everything that is in use, and the rest below the backdrop. Only
     /// windows that go down are moved, because Windows may refuse to raise one.
     fn restack(&self) {
         let mut lowest = None;
         let mut sink = Vec::new();
         for w in win::stack() {
-            let skip = self.stage.owns(w)
-                || !win::is_visible(w)
-                || win::is_minimised(w)
-                || win::is_topmost(w)
-                || win::is_shell(w)
-                || win::is_cloaked(w);
-            if skip {
+            if !self.can_sink(w) {
                 continue;
             }
             match self.desk.windows.get(&top_owner(w)).map(|w| w.how) {
@@ -2564,7 +2572,7 @@ impl Window {
 
     pub fn put_back(&self, w: WindowId) {
         if self.ours {
-            self.place.apply(w);
+            rescue::let_go(w, self.place);
         }
     }
 }
