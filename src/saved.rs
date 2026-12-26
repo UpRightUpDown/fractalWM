@@ -348,6 +348,62 @@ pub fn pair(waiting: &HashMap<WindowId, Known>, open: &[Known]) -> Vec<(WindowId
     out
 }
 
+/// Which open window gets which place that is left, when an app may have opened its windows again
+/// with other titles. It has to be the same program and the same kind of window. The ones whose
+/// titles have most in common go first. With nothing to tell them apart, they go in order.
+pub fn alike(waiting: &[(WindowId, Known)], open: &[Known]) -> Vec<(WindowId, WindowId)> {
+    /// It shows the windows of every Store app, so its name says nothing.
+    const STORE: &str = "applicationframehost.exe";
+    // An update can move a program to another folder.
+    let name = |k: &Known| {
+        let name = k.app.program.rsplit('\\').next().unwrap_or_default();
+        name.to_lowercase()
+    };
+    let mut pairs = Vec::new();
+    for (i, (_, a)) in waiting.iter().enumerate() {
+        for (j, b) in open.iter().enumerate() {
+            let program = name(a);
+            let score = in_common(lasting(&a.app.title), lasting(&b.app.title));
+            if !program.is_empty()
+                && program == name(b)
+                && a.app.class == b.app.class
+                && (score > 0.0 || program != STORE)
+            {
+                pairs.push((score, i, j));
+            }
+        }
+    }
+    // Sorting keeps the order of those that are equal.
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (_, i, j) in pairs {
+        if !out.iter().any(|&(a, b)| a == i || b == j) {
+            out.push((i, j));
+        }
+    }
+    let found = out.into_iter();
+    found.map(|(i, j)| (waiting[i].0, open[j].window)).collect()
+}
+
+/// The part of the words of two titles that they share, from 0 to 1.
+fn in_common(a: &str, b: &str) -> f64 {
+    let words = |title: &str| -> Vec<String> {
+        let title = title.to_lowercase();
+        let words = title.split(|c: char| !c.is_alphanumeric());
+        words.filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let (a, mut b) = (words(a), words(b));
+    let total = a.len() + b.len();
+    let shared = a.iter().filter(|w| {
+        let at = b.iter().position(|v| v == *w);
+        at.map(|i| b.swap_remove(i)).is_some()
+    });
+    match shared.count() {
+        0 => 0.0,
+        n => 2.0 * n as f64 / total as f64,
+    }
+}
+
 /// The part of a title that stays when a document has unsaved changes or a message comes in, such
 /// as "Notes" in "*Notes" and "Inbox" in "(3) Inbox".
 fn lasting(title: &str) -> &str {

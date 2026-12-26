@@ -46,6 +46,8 @@ pub enum Event {
     /// Another window took the mouse while a button was down, or we let go of it.
     MouseLost,
     DoubleClick,
+    MiddleDown,
+    MiddleUp,
     /// The user wants the menu of the icon by the clock.
     Menu,
     /// The user gave a view its name.

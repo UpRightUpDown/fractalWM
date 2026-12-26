@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 
 mod ask;
+mod dialog;
 mod events;
 mod keys;
 mod manager;
 mod rescue;
 mod screen;
+mod shortcuts;
 mod stage;
 mod startup;
 mod tray;
@@ -90,12 +92,18 @@ fn main() {
         ));
         return;
     }
+    dialog::follow_colours();
     let owner = make_owner();
     // Before the manager looks at the windows, so that nothing they do in between is missed.
     watch_windows();
     let mut manager = Manager::new(owner);
     if let Some(text) = keys::register(owner) {
         manager.tray().notice("Some shortcuts will not work", &text);
+    } else if manager.is_new() {
+        // Nothing else on the screen says so.
+        let text = "Drag a window to an edge of the screen to dock it. Right-click the icon by the \
+                    clock for the menu.";
+        manager.tray().notice("fractalWM is running", text);
     }
     std::thread::spawn(watch_wheel);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
@@ -122,16 +130,7 @@ fn run(manager: &mut Manager) {
         while let Some(event) = events::next() {
             match event {
                 Event::Command(Command::Quit) | Event::Picked(Command::Quit) => return,
-                Event::Picked(Command::Shortcuts) => {
-                    let keys = keys::list();
-                    let mouse = "Alt+scroll: zoom in and out\n\
-                                 Drag a window to an edge: dock it\n\
-                                 Drag a window to the middle of another: share its place, as tabs\n\
-                                 Maximise a docked window: show it on its own, or go back\n\
-                                 Double-click the desktop: show it on its own\n\
-                                 Save this view, in the menu: give what you see a name";
-                    say(&format!("{keys}\n\n{mouse}"));
-                }
+                Event::Picked(Command::Shortcuts) => shortcuts::show(),
                 event => manager.handle(event),
             }
         }
@@ -222,6 +221,7 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             if message == WM_SETTINGCHANGE {
+                dialog::follow_colours();
                 events::push(Event::Setting(wp as u32));
             }
             events::push(Event::ScreenChanged);

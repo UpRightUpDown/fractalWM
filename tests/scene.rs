@@ -1,6 +1,9 @@
 use fractalwm::camera::Camera;
 use fractalwm::layout::{Layout, NodeId, Rect, Side, WindowId};
-use fractalwm::scene::{Drop, Fit, Scene, drop_window, fit, float_home, float_place, keep_views};
+use fractalwm::scene::{
+    Drop, Fit, Scene, behind_picture, close_button, drop_window, fit, float_home, float_place,
+    keep_views, on_screen,
+};
 
 const AREA: Rect = Rect {
     x: 100.0,
@@ -225,4 +228,67 @@ fn a_view_of_a_window_goes_along_when_the_window_is_dragged() {
     c.follow(&was, &l);
     keep_views((&was, &camera), &l, &mut c, A);
     assert!(c.views.is_empty());
+}
+
+#[test]
+fn a_tab_that_is_dragged_along_its_row_takes_the_place_it_is_over() {
+    let mut l = two();
+    let a = l.node_of(A).unwrap();
+    l.add_tab(C, a);
+    l.add_tab(4, a);
+    let s = Scene::new(&l, l.root(), AREA, 1.0);
+    // The row starts at 108, and each tab is 588 / 3 = 196 wide.
+    let slide = |x| s.slide(&l, A, x).unwrap();
+    assert_eq!(slide(108.0), (r(108.0, 58.0, 196.0, 30.0), 0));
+    assert_eq!(slide(190.0).1, 0, "until half of it is over the next one");
+    assert_eq!(slide(210.0), (r(210.0, 58.0, 196.0, 30.0), 1));
+    // It stays in the row.
+    assert_eq!(slide(2000.0), (r(500.0, 58.0, 196.0, 30.0), 2));
+    assert_eq!(slide(-50.0), (r(108.0, 58.0, 196.0, 30.0), 0));
+    assert_eq!(s.slide(&l, B, 200.0), None, "it has no row");
+}
+
+#[test]
+fn a_tab_has_a_close_button_where_there_is_room_for_it() {
+    let button = close_button(r(100.0, 50.0, 220.0, 30.0), 1.0).unwrap();
+    assert_eq!(button, r(294.0, 55.0, 20.0, 20.0));
+    assert_eq!(close_button(r(100.0, 50.0, 60.0, 30.0), 1.0), None);
+}
+
+#[test]
+fn the_window_behind_a_picture_is_no_larger_than_the_screen() {
+    let min = (400.0, 240.0);
+    let size = |place: Rect, min| {
+        let Fit::Picture { scale } = fit(place, min, 1.0) else {
+            panic!("a picture")
+        };
+        behind_picture(place, min, AREA, scale)
+    };
+    // As wide as the picture asks.
+    assert_eq!(size(r(0.0, 0.0, 200.0, 200.0), min), (400.0, 400.0));
+    // A high and narrow place would ask for 2400.
+    assert_eq!(size(r(0.0, 0.0, 120.0, 720.0), min), (400.0, 800.0));
+    // An app that wants more than there is gets it.
+    let large = (1500.0, 900.0);
+    assert_eq!(size(r(0.0, 0.0, 150.0, 100.0), large), large);
+}
+
+#[test]
+fn a_window_that_is_too_large_sticks_out_where_there_is_no_monitor() {
+    let right = r(1300.0, 50.0, 1000.0, 800.0);
+    let left = r(-900.0, 50.0, 1000.0, 800.0);
+    let wide = r(300.0, 100.0, 1500.0, 400.0);
+    assert_eq!(on_screen(wide, AREA, &[AREA]).x, 100.0);
+    assert_eq!(on_screen(wide, AREA, &[AREA, right]).x, -200.0);
+    assert_eq!(on_screen(wide, AREA, &[AREA, left]).x, 100.0);
+    assert_eq!(on_screen(wide, AREA, &[AREA, left, right]).x, 100.0);
+    let below = r(100.0, 850.0, 1200.0, 800.0);
+    let high = r(300.0, 100.0, 400.0, 1000.0);
+    assert_eq!(on_screen(high, AREA, &[AREA, below]).y, -150.0);
+    // One that fits is moved until all of it shows.
+    let near = r(1200.0, 700.0, 300.0, 300.0);
+    assert_eq!(
+        on_screen(near, AREA, &[AREA, right]),
+        r(1000.0, 550.0, 300.0, 300.0)
+    );
 }

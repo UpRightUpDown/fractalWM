@@ -11,6 +11,7 @@ use windows_sys::Win32::UI::Controls::{EM_LIMITTEXT, EM_SETSEL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::dialog::{self, BUTTON, EDIT, LABEL, Part};
 use crate::win::wide;
 
 /// Tells the main window that `answer` has a name.
@@ -48,18 +49,17 @@ pub fn answer() -> Option<String> {
     ANSWER.lock().ok()?.take()
 }
 
-/// The window as Windows wants it described: a header, then each part, in units that follow the
-/// size of the font. Every part starts at a multiple of four bytes.
 fn template() -> Vec<u32> {
-    const BUTTON: u16 = 0x80;
-    const EDIT: u16 = 0x81;
-    const LABEL: u16 = 0x82;
-    let part = WS_CHILD | WS_VISIBLE;
-    let input = part | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32;
-    let button = part | WS_TABSTOP;
+    let button = WS_TABSTOP;
     let parts = [
-        (part, [8, 9, 24, 8], 0xffff, LABEL, "&Name:"),
-        (input, [34, 7, 158, 13], NAME as u16, EDIT, ""),
+        (0, [8, 9, 24, 8], 0xffff, LABEL, "&Name:"),
+        (
+            WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            [34, 7, 158, 13],
+            NAME as u16,
+            EDIT,
+            "",
+        ),
         (
             button | BS_DEFPUSHBUTTON as u32,
             [88, 28, 50, 14],
@@ -69,36 +69,25 @@ fn template() -> Vec<u32> {
         ),
         (button, [142, 28, 50, 14], IDCANCEL as u16, BUTTON, "Cancel"),
     ];
-    let mut out: Vec<u16> = Vec::new();
-    let long = |out: &mut Vec<u16>, n: u32| out.extend([n as u16, (n >> 16) as u16]);
-    let style =
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_SETFONT | DS_MODALFRAME | DS_CENTER) as u32;
-    long(&mut out, style);
-    long(&mut out, WS_EX_TOPMOST);
-    out.extend([parts.len() as u16, 0, 0, 200, 49, 0, 0]);
-    out.extend(wide("Save this view"));
-    out.push(9);
-    out.extend(wide("Segoe UI"));
-    for (style, place, id, class, text) in parts {
-        out.resize(out.len().next_multiple_of(2), 0);
-        long(&mut out, style);
-        long(&mut out, 0);
-        out.extend(place);
-        out.extend([id, 0xffff, class]);
-        out.extend(wide(text));
-        out.push(0);
-    }
-    out.resize(out.len().next_multiple_of(2), 0);
-    let (pairs, _) = out.as_chunks::<2>();
-    let long = |[low, high]: &[u16; 2]| *low as u32 | (*high as u32) << 16;
-    pairs.iter().map(long).collect()
+    let parts = parts.map(|(style, place, id, kind, text)| Part {
+        style,
+        place,
+        id,
+        kind,
+        text: text.into(),
+    });
+    dialog::template("Save this view", [200, 49], &parts)
 }
 
 unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    if let Some(brush) = dialog::colours(message, wp) {
+        return brush;
+    }
     unsafe {
         let field = GetDlgItem(w, NAME);
         match message {
             WM_INITDIALOG => {
+                dialog::dress(w);
                 SendMessageW(field, EM_LIMITTEXT, MAX_NAME, 0);
                 SetWindowTextW(field, lp as *const u16);
                 SendMessageW(field, EM_SETSEL, 0, -1);

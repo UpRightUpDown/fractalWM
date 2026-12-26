@@ -21,6 +21,10 @@ const STRIP: (f64, f64) = (30.0, 4.0);
 const STRIP_FROM: (f64, f64) = (240.0, 160.0);
 /// The widest a tab gets.
 const TAB: f64 = 220.0;
+/// The size of the button that closes a tab, and the space to the right of it.
+const CLOSE: (f64, f64) = (20.0, 6.0);
+/// The narrowest tab that has one.
+const CLOSE_FROM: f64 = 84.0;
 
 pub struct Scene {
     pub area: Rect,
@@ -122,6 +126,19 @@ impl Scene {
         out
     }
 
+    /// Where a tab is while it is dragged along its row, with its left side at `x`, and which place
+    /// in the row that is.
+    pub fn slide(&self, layout: &Layout, window: WindowId, x: f64) -> Option<(Rect, usize)> {
+        let leaf = layout.node_of(window)?;
+        let (_, strip) = *self.strips.iter().find(|(id, _)| *id == leaf)?;
+        let tabs = self.tabs(layout);
+        let (_, tab) = *tabs.iter().find(|(w, _)| *w == window)?;
+        let count = layout.tabs(leaf).len();
+        let x = x.min(strip.x + (count - 1) as f64 * tab.w).max(strip.x);
+        let place = ((x - strip.x) / tab.w).round() as usize;
+        Some((Rect { x, ..tab }, place))
+    }
+
     /// Where a window dropped at `point` lands. None when it should go back where it was.
     pub fn drop_at(&self, layout: &Layout, point: (f64, f64)) -> Option<Drop> {
         if !self.area.contains(point) {
@@ -207,6 +224,48 @@ fn nearest_side(r: Rect, (x, y): (f64, f64)) -> (Side, f64) {
     .into_iter()
     .min_by(|a, b| a.1.total_cmp(&b.1))
     .expect("four sides")
+}
+
+/// Where to click to close a tab. A narrow one has no room for that.
+pub fn close_button(tab: Rect, dpi: f64) -> Option<Rect> {
+    let (size, space) = (CLOSE.0 * dpi, CLOSE.1 * dpi);
+    (tab.w >= CLOSE_FROM * dpi).then(|| Rect {
+        x: tab.right() - space - size,
+        y: tab.y + (tab.h - size) / 2.0,
+        w: size,
+        h: size,
+    })
+}
+
+/// The size of the real window behind a picture that is drawn at `scale`. It has the shape of the
+/// picture, but it is no larger than the screen, unless its app wants it to be.
+pub fn behind_picture(place: Rect, min: (f64, f64), area: Rect, scale: f64) -> (f64, f64) {
+    let (w, h) = (place.w / scale, place.h / scale);
+    (w.min(area.w).max(min.0), h.min(area.h).max(min.1))
+}
+
+/// Move a window until all of it is in `area`. Apps don't draw what is off the screen, and that
+/// would show in their pictures. One that is too large sticks out on the right and at the bottom,
+/// or on the other side if only that one has no monitor beside it.
+pub fn on_screen(r: Rect, area: Rect, monitors: &[Rect]) -> Rect {
+    let is_taken = |x: f64, y: f64| monitors.iter().any(|m| m.contains((x, y)));
+    let (cx, cy) = area.center();
+    let near = 2.0;
+    let is_left = r.w > area.w && is_taken(area.right() + near, cy) && !is_taken(area.x - near, cy);
+    let is_up = r.h > area.h && is_taken(cx, area.bottom() + near) && !is_taken(cx, area.y - near);
+    let fit = |at: f64, size: f64, from: f64, to: f64, is_before: bool| {
+        let last = to - size;
+        if is_before {
+            last
+        } else {
+            at.min(last).max(from)
+        }
+    };
+    Rect {
+        x: fit(r.x, r.w, area.x, area.right(), is_left),
+        y: fit(r.y, r.h, area.y, area.bottom(), is_up),
+        ..r
+    }
 }
 
 /// How to draw a window that is usable from `min` up, in `place`.

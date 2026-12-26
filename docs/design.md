@@ -24,7 +24,8 @@
 | `manager.rs` | Ties the monitors and the virtual desktops together, and saves the layouts |
 | `stage.rs` | The backdrop, the pictures and the outlines |
 | `rescue.rs` | Puts every window back, also after a kill |
-| `keys.rs`, `tray.rs`, `ask.rs` | The shortcuts, the icon by the clock with its menu, and the window that asks for a name |
+| `keys.rs`, `tray.rs` | The shortcuts, and the icon by the clock with its menu |
+| `dialog.rs`, `ask.rs`, `shortcuts.rs` | What fractalWM's own windows share, the one that asks for a name, and the one that lists the shortcuts |
 | `startup.rs` | Starting when the user signs in |
 | `win.rs`, `events.rs`, `main.rs` | Calls to Windows, the event queue, and the main loop |
 
@@ -38,7 +39,8 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **Only windows that fractalWM moved are put back.** The user may have moved the others since. A window that its app hides, or that goes to another virtual desktop, is put back at once.
 - **fractalWM does not run as administrator.** Its saved file and the program itself are in folders that any program of the user can change, and an administrator must not trust those. It could be offered again once an installer puts fractalWM in a protected folder.
 - **Windows' own snapping is off while fractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds how it was, and the second copy sets that again after a kill. Windows also needs this setting to let the user drag a maximised window by its title bar. So it is on while the window in use is maximised, and only snapping at the edges stays off then.
-- **A saved layout only takes a window that is certainly the same one.** That is the same window of the same running program, or one whose program, class and title all match, while no other window that floats there and no other empty place does. A mark for unsaved changes and a count of messages in the title are left out. It has to happen within 30 seconds after the window opened, and never after the user moved it.
+- **A saved layout only takes a window that is certainly the same one**, once it has been back for 10 minutes. That is the same window of the same running program, or one whose program, class and title all match, while no other window that floats there and no other empty place does. A mark for unsaved changes and a count of messages in the title are left out. It has to happen within 30 seconds after the window opened, and never after the user moved it.
+- **In those 10 minutes, a window that looks like the saved one is enough.** Apps open again with other titles, and several windows of one app can look the same. fractalWM waits until no such window has opened for 3 seconds. Then the places go to windows with the same program file name and class: the ones with the most words of the title in common first, and the rest in order. A Store app has to share a word, because Windows shows them all with one program. When a window that got its place this way closes in that time, the place waits for the next one, because it may only have asked the user to sign in.
 - **A save that fails is tried again.** An antivirus scan can hold a file for a moment, and Windows doesn't let it change then. At the end, fractalWM waits up to three seconds for that, after the windows are back.
 - **A saved file is not trusted.** Other programs of the user can write to it. A layout that makes no sense is left out, and there are limits to the size of the file, the depth and the number of windows. Windows that are missing are hidden in the layout, so they take no space.
 - **A saved layout that can't be used is kept**, as `layouts.old`, because the next save would write over it.
@@ -48,11 +50,19 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **Windows on an unplugged monitor are let go.** Its layouts are saved under Windows' name for that monitor, and wait until it is back. Only a window that never closed goes back to its place there at any time. For another one, the rules for a saved layout hold.
 - **Only the user turns on starting at sign-in.** It is one value, `fractalWM`, in the user's own `Run` key, with the path of the program that wrote it. The tick in the menu is read from there, and from the mark that Task Manager leaves when the user switches it off there. After the program moves, the tick is gone until the user turns it on again.
 - **Signing out does not change the layout.** Apps close one by one then, so fractalWM puts the windows back and stops listening first.
-- **An app may refuse a size.** fractalWM asks twice, then learns the smallest size the app takes.
+- **An app may refuse a size.** fractalWM asks twice, then learns the smallest size the app takes. A window that is larger than its place stays on its own monitor.
 
 ## When a window becomes a picture
 
-A window is real when its space is at least 400 by 240, before display scaling, and at least as large as the app says it needs. Three columns fit on a laptop screen that way. Below that it is a live picture. Below 110 by 76 it is a tile in the app's own colour with its icon. A window on its own is always real.
+A window is real when its space is at least 400 by 240, before display scaling, and at least as large as the app says it needs. Three columns fit on a laptop screen that way. Below that it is a live picture. Below 110 by 76 it is a tile in the app's own colour with its icon, and with its name where that fits. A window on its own is always real.
+
+## A window on its own
+
+It is maximised the way Windows does it: no border, no gap, and the button that restores it. That holds for the user's own maximise button and for fractalWM's shortcuts. fractalWM remembers the size that the window had when it floats, and gives that back when it floats again or when fractalWM ends. Restoring the window goes back to the view the user came from. Pulling it down by its title bar takes it out of the layout. Like any docked window that is dragged out, it keeps the size of its place then.
+
+A window that can't be maximised fills the screen inside the gap instead. Tabs keep their row above them, until the user maximises one. That covers the row, and restoring it brings the row back.
+
+While the window grows, everything behind it stays as it was. While it has the screen, pictures of the view to go back to wait behind it. So nothing flashes in either direction.
 
 ## Monitors and virtual desktops
 
@@ -70,6 +80,12 @@ Within 24 px of the edge of the screen, a window docks along that edge. The oute
 
 The tabs in the back lie below the backdrop, already at their size, so switching is instant. The row of tabs shows in a place of at least 240 by 160. In a smaller one, only the window in front shows, as a picture or an icon.
 
+A tab follows the pointer along its row, and the others make room. More than 24 px above or below the row, it comes out and the window is dragged as a picture. The cross asks the app to close the window, so the app can still ask about unsaved work.
+
+## Installer
+
+One file, without questions. A small window shows the icon, what happens and a progress bar, and closes by itself. A person who opens it gets fractalWM running. An installation without a window leaves fractalWM as it was: it runs again only if it ran before.
+
 ## Look
 
 fractalWM should feel like part of Windows, so it brings no colours or typeface of its own.
@@ -81,11 +97,14 @@ fractalWM should feel like part of Windows, so it brings no colours or typeface 
 | Drop slot | Accent at 25%, with a 2 px outline |
 | Picture outline | Accent, 3 px |
 | Row of tabs | 30 px high, 4 px above the window, tabs up to 220 px wide |
+| Cross on a tab | 20 px, on the tab in front and the one under the pointer, from 84 px wide |
+| Name on a tile | Up to 3 lines, white, on the app's colour made darker so that white is easy to read |
 | Row of tabs, light and dark | `#e8e8e8` and `#202020`, the tab in front `#ffffff` and `#3a3a3a` |
 | Gap between windows | 8 px |
 | Corners | 8 px, the same as Windows 11 |
 | Motion | 240 ms, slowing down at the end |
-| Text | Windows' own menus, notices and message boxes. Tabs use the font of the menus |
+| Own windows, light and dark | Windows' colours, and `#202020` with fields in `#2d2d2d` |
+| Text | Windows' own menus, notices and dialogs. Tabs use the font of the menus |
 
 Pixels here are before display scaling.
 
@@ -94,9 +113,11 @@ Pixels here are before display scaling.
 | Always | One step away |
 |---|---|
 | The windows | Shortcuts, in the menu |
+| Names on tiles, where they fit | The name of a picture or a tab, under the pointer |
 | Pictures of windows that don't fit | Float all windows, in the menu |
 | | Saved views, in the menu |
 | | Start when I sign in, in the menu |
 | The icon by the clock | |
-| A row of tabs, only where windows share a place | |
+| A row of tabs, only where windows share a place | The cross on a tab in the back, under the pointer |
+| How to begin, in a notice at the start, until something is docked | |
 | The drop slot, only while dragging | |
