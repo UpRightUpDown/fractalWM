@@ -1606,7 +1606,7 @@ impl Screen {
                 window.ours = false;
                 // It may have been maximised all along with another normal size, and Windows does
                 // not tell when only that changes.
-                if window.full.is_some() {
+                if window.place.maximised && window.full.is_some() {
                     window.full = Some(window.place.moved_to(w, window.home));
                 }
             }
