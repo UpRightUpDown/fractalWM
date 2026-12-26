@@ -57,6 +57,16 @@ Assert 'the old one is gone' (-not ($old | Where-Object { -not $_.HasExited }))
 Assert-Runs
 Assert 'the saved layout is kept' ([IO.File]::ReadAllText("$saved\layouts.txt").Contains('kept title'))
 
+# The menu item "Dock administrator windows" does this, after Windows asked for permission.
+$helper = "$env:ProgramFiles\fractalWM"
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$done = Start-Process "$(Split-Path $exe)\fractalwm-helper.exe" '--install', $user -Wait -PassThru
+Assert 'the helper is in place' ($done.ExitCode -eq 0 -and (Test-Path "$helper\fractalwm-helper.exe"))
+Get-Process fractalwm | Stop-Process -Force
+Start-Process $exe
+Assert-Runs
+Assert 'the helper runs, from its own folder' ((Get-Process fractalwm-helper).Path -eq "$helper\fractalwm-helper.exe")
+
 # A new Windows account may not have this key yet.
 if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
 New-ItemProperty $run -Name fractalWM -Value "`"$exe`"" -Force | Out-Null
@@ -66,5 +76,7 @@ Assert 'the uninstaller succeeds' ($done.ExitCode -eq 0)
 for ($i = 0; $i -lt 100 -and (Test-Path (Split-Path $exe)); $i++) { Start-Sleep -Milliseconds 100 }
 Assert-Stopped
 Assert 'the program is gone' (-not (Test-Path (Split-Path $exe)))
+Assert 'the helper is gone' (-not (Get-Process fractalwm-helper -ErrorAction Ignore) -and -not (Test-Path $helper))
+Assert 'its task is gone' (-not (Get-ScheduledTask -TaskPath '\fractalWM\' -ErrorAction Ignore))
 Assert 'its saved files are gone' (-not (Test-Path $saved))
 Assert 'it does not start at sign-in' (-not (Get-ItemProperty $run).PSObject.Properties['fractalWM'])

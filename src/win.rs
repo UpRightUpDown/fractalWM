@@ -6,6 +6,8 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+use fractalwm::acts::Act;
+pub use fractalwm::acts::answers;
 use fractalwm::layout::{Rect, WindowId};
 use fractalwm::saved::{App, Known};
 use windows_sys::Win32::Foundation::{
@@ -36,6 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::GUID;
 
 use crate::events;
+use crate::reach;
 
 /// The taskbar, and what opens from it for the icons that don't fit.
 const TASKBAR_CLASSES: [&str; 4] = [
@@ -248,31 +251,18 @@ pub fn place(w: WindowId, to: Rect, resize: bool) {
         right,
         bottom,
     } = around(w, to);
-    let (cx, cy) = (right - x, bottom - y);
-    let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
-    let flags = if resize { flags } else { flags | SWP_NOSIZE };
-    unsafe { SetWindowPos(hwnd(w), null_mut(), x, y, cx, cy, flags) };
-}
-
-/// Whether an app is there to do what it is told, or is too busy.
-pub fn answers(w: WindowId) -> bool {
-    let mut result = 0;
-    unsafe { SendMessageTimeoutW(hwnd(w), WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 30, &mut result) != 0 }
+    let size = resize.then_some([right - x, bottom - y]);
+    reach::act(Act::Place {
+        w,
+        at: [x, y],
+        size,
+    });
 }
 
 /// Put a window directly below `above`. An app that is busy gets there later, and by then it
 /// belongs below `later`.
 pub fn stack_below(w: WindowId, above: WindowId, later: WindowId) {
-    unsafe {
-        let (above, flags) = if answers(w) {
-            (above, 0)
-        } else {
-            (later, SWP_ASYNCWINDOWPOS)
-        };
-        // File Explorer stays where it is unless its owner is left out of it.
-        let flags = flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        SetWindowPos(hwnd(w), hwnd(above), 0, 0, 0, 0, flags);
-    }
+    reach::act(Act::Below { w, above, later });
 }
 
 /// Whether this copy has more rights than the user's other programs. When Windows makes no such
@@ -291,8 +281,14 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// Windows refuses to let us move windows of apps that run as administrator.
+/// Windows refuses to let us move windows of apps that run as administrator. The helper for them
+/// can, when it is there.
 pub fn is_locked(w: WindowId) -> bool {
+    !reach::is_there() && is_refused(w)
+}
+
+/// The same, but whether the helper is there or not.
+pub fn is_refused(w: WindowId) -> bool {
     unsafe {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
         SetWindowPos(hwnd(w), null_mut(), 0, 0, 0, 0, flags) == 0
@@ -515,7 +511,10 @@ pub fn restore(w: WindowId) {
     if events::has_ended() {
         return;
     }
-    unsafe { ShowWindowAsync(hwnd(w), SW_SHOWNOACTIVATE) };
+    reach::act(Act::Show {
+        w,
+        maximised: false,
+    });
 }
 
 /// Windows also gives it the keyboard.
@@ -523,7 +522,7 @@ pub fn maximise(w: WindowId) {
     if events::has_ended() {
         return;
     }
-    unsafe { ShowWindowAsync(hwnd(w), SW_SHOWMAXIMIZED) };
+    reach::act(Act::Show { w, maximised: true });
 }
 
 /// Ask a window to close, as its own button does. Its app may have a question first, and may bring

@@ -2,6 +2,7 @@
 
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fractalwm::layout::Rect;
 use fractalwm::paint::Canvas;
@@ -11,12 +12,13 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events::Command;
+use crate::update::{self, Next};
 use crate::win::wide;
-use crate::{keys, startup};
+use crate::{keys, reach, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
-const MENU: [Option<(&str, Command)>; 10] = [
+const MENU: [Option<(&str, Command)>; 11] = [
     Some(("Show everything", Command::Everything)),
     Some(("This window on its own", Command::Focused)),
     Some(("Back", Command::Back)),
@@ -25,6 +27,7 @@ const MENU: [Option<(&str, Command)>; 10] = [
     Some(("Float all windows", Command::FloatAll)),
     Some(("Keyboard shortcuts", Command::Shortcuts)),
     Some(("Start when I sign in", Command::SignIn)),
+    Some(("Dock administrator windows", Command::Administrator)),
     None,
     Some(("Quit fractalWM", Command::Quit)),
 ];
@@ -34,6 +37,15 @@ const VIEWS_AT: usize = 4;
 const VIEW: usize = 1000;
 const FORGET: usize = 2000;
 const NAME: usize = 3000;
+/// To install the next version.
+const UPDATE: usize = 4000;
+
+/// The last notice was about a new version, and a click on it installs that.
+static IS_ABOUT_UPDATE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_about_update() -> bool {
+    IS_ABOUT_UPDATE.load(Ordering::Relaxed)
+}
 
 /// A saved view in the menu.
 pub struct ViewItem {
@@ -70,6 +82,18 @@ impl Tray {
     }
 
     pub fn notice(&self, title: &str, text: &str) {
+        IS_ABOUT_UPDATE.store(false, Ordering::Relaxed);
+        self.show(title, text);
+    }
+
+    pub fn notice_update(&self, version: &str) {
+        IS_ABOUT_UPDATE.store(true, Ordering::Relaxed);
+        let text = "Click here to install it, or do that later from the menu. Your windows keep \
+                    their places.";
+        self.show(&format!("fractalWM {version} is out"), text);
+    }
+
+    fn show(&self, title: &str, text: &str) {
         let mut data = self.data(NIF_INFO);
         copy(title, &mut data.szInfoTitle);
         copy(text, &mut data.szInfo);
@@ -110,12 +134,22 @@ fn copy(text: &str, into: &mut [u16]) {
 pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
     unsafe {
         let menu = CreatePopupMenu();
+        let next = match update::next() {
+            Next::None => None,
+            Next::Found(version) => Some((format!("Update to {version}"), MF_STRING)),
+            Next::Coming(version) => Some((format!("Downloading {version}..."), MF_GRAYED)),
+        };
+        if let Some((text, state)) = next {
+            AppendMenuW(menu, state, UPDATE, wide(&text).as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
         for (i, item) in MENU.iter().enumerate() {
             if i == VIEWS_AT {
                 add_views(menu, views, is_active);
             }
             let tick = match item {
                 Some((_, Command::SignIn)) if startup::is_on() => MF_CHECKED,
+                Some((_, Command::Administrator)) if reach::is_there() => MF_CHECKED,
                 _ => MF_UNCHECKED,
             };
             match item {
@@ -170,6 +204,7 @@ unsafe fn add_views(menu: HMENU, views: &[ViewItem], is_active: bool) {
 /// What an item of the menu does.
 pub fn command(id: usize) -> Option<Command> {
     match id {
+        UPDATE => Some(Command::Update),
         NAME => Some(Command::NameView),
         FORGET..NAME => Some(Command::ForgetView(id - FORGET)),
         VIEW..FORGET => Some(Command::View(id - VIEW)),

@@ -27,6 +27,10 @@ pub enum Command {
     Shortcuts,
     /// Start when the user signs in, or stop doing that.
     SignIn,
+    /// Arrange the windows of programs that run as administrator too, or stop doing that.
+    Administrator,
+    /// Install the new version.
+    Update,
     Quit,
 }
 
@@ -52,6 +56,10 @@ pub enum Event {
     Menu,
     /// The user gave a view its name.
     Named,
+    /// The helper for administrator windows came or went.
+    Helper,
+    /// Something changed about the next version.
+    Update,
     ScreenChanged,
     /// Someone changed one of the `SPI_` settings.
     Setting(u32),

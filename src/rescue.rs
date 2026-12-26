@@ -12,15 +12,17 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{env, fs, io};
 
+use fractalwm::acts::Act;
 use fractalwm::layout::{Rect, WindowId};
 use fractalwm::saved::{self, Board};
 use fractalwm::scene::float_place;
-use windows_sys::Win32::Foundation::{CloseHandle, POINT, RECT};
+use windows_sys::Win32::Foundation::{CloseHandle, RECT};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::reach;
 use crate::win::{self, Snapping, hwnd};
 
 /// Where a window goes when fractalWM lets go of it.
@@ -94,28 +96,11 @@ impl Place {
         if win::process(w) != self.process {
             return;
         }
-        let [left, top, right, bottom] = self.normal;
-        let mut p = empty();
-        let minimised = win::is_minimised(w);
-        p.flags = WPF_ASYNCWINDOWPLACEMENT;
-        if minimised && self.maximised {
-            p.flags |= WPF_RESTORETOMAXIMIZED;
-        }
-        p.showCmd = match (win::is_visible(w), minimised, self.maximised) {
-            // Only move it. Its app decides when to show it.
-            (false, ..) => SW_HIDE,
-            (_, true, _) => SW_SHOWMINNOACTIVE,
-            (.., true) => SW_SHOWMAXIMIZED,
-            _ => SW_SHOWNOACTIVATE,
-        } as u32;
-        p.ptMaxPosition = POINT { x: -1, y: -1 };
-        p.rcNormalPosition = RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        unsafe { SetWindowPlacement(hwnd(w), &p) };
+        reach::act(Act::PutBack {
+            w,
+            maximised: self.maximised,
+            normal: self.normal,
+        });
     }
 }
 
@@ -131,7 +116,7 @@ const PLACES: &str = "windows.txt";
 /// The layouts, for the next start.
 const LAYOUTS: &str = "layouts.txt";
 
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA").map_or_else(env::temp_dir, PathBuf::from);
     base.join("fractalWM")
 }
@@ -155,7 +140,7 @@ pub fn save(places: &Places, snapping: Snapping) -> io::Result<()> {
 
 /// Write one of our files. It is written aside first, so that being killed halfway leaves the old
 /// one whole.
-fn store(name: &str, text: &str, survives_power_cut: bool) -> io::Result<()> {
+pub fn store(name: &str, text: &str, survives_power_cut: bool) -> io::Result<()> {
     let file = folder().join(name);
     let new = file.with_extension("new");
     fs::create_dir_all(folder())?;
@@ -274,6 +259,10 @@ pub fn put_back(places: &Places, snapping: Snapping) {
     // Windows raises a window when it maximises it, so begin with the one at the bottom.
     let mut stack = win::stack();
     stack.retain(|w| places.contains_key(w));
+    // The safety copy has not needed the helper for administrator windows until now.
+    if stack.iter().any(|&w| win::is_locked(w)) {
+        let _ = reach::start();
+    }
     let apply = || stack.iter().rev().for_each(|w| places[w].apply(*w));
     // An app changes the size of a window that comes to a monitor with another scale. A window of
     // Windows Forms that is not maximised any more goes back to where it was before by itself.

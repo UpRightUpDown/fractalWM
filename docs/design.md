@@ -10,6 +10,8 @@
 - **View**: a window or a space in the layout with a name, to go back to.
 - **Backdrop**: the window that fractalWM puts between the windows in use and the rest.
 - **Picture**: a live, shrunken view of a window, drawn on the backdrop.
+- **Administrator window**: a window of a program that runs as administrator. Windows does not let fractalWM move it.
+- **Helper**: a small program that runs as administrator, and moves administrator windows for fractalWM.
 
 ## Parts
 
@@ -27,9 +29,13 @@
 | `keys.rs`, `tray.rs` | The shortcuts, and the icon by the clock with its menu |
 | `dialog.rs`, `ask.rs`, `shortcuts.rs` | What fractalWM's own windows share, the one that asks for a name, and the one that lists the shortcuts |
 | `startup.rs` | Starting when the user signs in |
+| `acts.rs` | The few things that fractalWM does to a window of another program, and how it asks the helper for one |
+| `helper.rs`, `bin/fractalwm-helper.rs` | What fractalWM and the helper both know, and the helper itself |
+| `reach.rs` | Asks the helper when Windows refuses, starts it, and puts it in place or takes it away |
+| `release.rs`, `update.rs` | What versions are called on GitHub, and finding and installing a new one |
 | `win.rs`, `events.rs`, `main.rs` | Calls to Windows, the event queue, and the main loop |
 
-The first five know nothing about Windows and have ordinary tests. The rest is tested by `tests/app.rs`. It can't plug in a monitor or make a virtual desktop, so a debug build can be told to pretend, with `mod pretend` in `win.rs`, and to use another registry key than the real one for starting at sign-in. A release has neither, so the tests that need them only run in a debug build.
+The first five and `release.rs` know nothing about Windows and have ordinary tests, and so does the way `acts.rs` writes a request down. The rest is tested by `tests/app.rs`. It can't plug in a monitor or make a virtual desktop, so a debug build can be told to pretend, with `mod pretend` in `win.rs`, and to use another registry key than the real one for starting at sign-in. A release has neither, so the tests that need them only run in a debug build.
 
 ## Rules that keep windows safe
 
@@ -37,7 +43,7 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **fractalWM tracks which windows it has moved.** A window it has not moved is the user's, so its place is read again just before the first move. A floating window that is back home is the user's again.
 - **The places of the windows are saved before anything moves**, in `%LOCALAPPDATA%\fractalWM\windows.txt`. A second copy of the program waits for the first to end. If the file is still there by then, it puts the windows back.
 - **Only windows that fractalWM moved are put back.** The user may have moved the others since. A window that its app hides, or that goes to another virtual desktop, is put back at once.
-- **fractalWM does not run as administrator.** Its saved file and the program itself are in folders that any program of the user can change, and an administrator must not trust those. It could be offered again once an installer puts fractalWM in a protected folder.
+- **fractalWM does not run as administrator.** Its saved file and the program itself are in folders that any program of the user can change, and an administrator must not trust those. The helper does, and it is small for that reason.
 - **Windows' own snapping is off while fractalWM runs.** The change is not written to the user's settings, so signing out undoes it too. The saved file holds how it was, and the second copy sets that again after a kill. Windows also needs this setting to let the user drag a maximised window by its title bar. So it is on while the window in use is maximised, and only snapping at the edges stays off then.
 - **A saved layout only takes a window that is certainly the same one**, once it has been back for 10 minutes. That is the same window of the same running program, or one whose program, class and title all match, while no other window that floats there and no other empty place does. A mark for unsaved changes and a count of messages in the title are left out. It has to happen within 30 seconds after the window opened, and never after the user moved it.
 - **In those 10 minutes, a window that looks like the saved one is enough.** Apps open again with other titles, and several windows of one app can look the same. fractalWM waits until no such window has opened for 3 seconds. Then the places go to windows with the same program file name and class: the ones with the most words of the title in common first, and the rest in order. A Store app has to share a word, because Windows shows them all with one program. When a window that got its place this way closes in that time, the place waits for the next one, because it may only have asked the user to sign in.
@@ -45,6 +51,7 @@ The first five know nothing about Windows and have ordinary tests. The rest is t
 - **A saved file is not trusted.** Other programs of the user can write to it. A layout that makes no sense is left out, and there are limits to the size of the file, the depth and the number of windows. Windows that are missing are hidden in the layout, so they take no space.
 - **A saved layout that can't be used is kept**, as `layouts.old`, because the next save would write over it.
 - **A window that was maximised is maximised again** when it floats at home, with the normal size it had. Moving it on the Desktop gives it a new size, as it does without fractalWM. If its app hides it, only its normal size comes back, because Windows shows a window that it maximises.
+- **The backdrop goes to the bottom when Windows refuses it a place below an administrator window.** It would stay above everything otherwise, and hide every window. The windows that should be out of view go below it.
 - **Windows does not get to raise the backdrop.** It would do that when the user clicks it, and hide the windows in use or the rows of tabs.
 - **A window on a virtual desktop that is not in view stays where it is.** fractalWM only moves it when the user is there, or to put it back at the end.
 - **Windows on an unplugged monitor are let go.** Its layouts are saved under Windows' name for that monitor, and wait until it is back. Only a window that never closed goes back to its place there at any time. For another one, the rules for a saved layout hold.
@@ -82,6 +89,33 @@ The tabs in the back lie below the backdrop, already at their size, so switching
 
 A tab follows the pointer along its row, and the others make room. More than 24 px above or below the row, it comes out and the window is dragged as a picture. The cross asks the app to close the window, so the app can still ask about unsaved work.
 
+## Administrator windows
+
+They stay floating until the user turns on "Dock administrator windows". Then Windows asks for permission, and the helper copies itself to `C:\Program Files\fractalWM`, where only administrators can change it. It also adds a scheduled task, which is Windows' own way to start a program as administrator without asking each time. fractalWM starts that task, and the helper ends 10 seconds after the last fractalWM is gone.
+
+fractalWM does everything itself first, and asks the helper only when Windows refuses. They talk through a named pipe. These rules keep the helper safe:
+
+- **It trusts nothing it is told.** Any program of the user can ask it something, so being asked by fractalWM would prove nothing. What keeps the user safe is how little it can do: move, resize, maximise, restore and restack.
+- **A request is seven numbers**, and one that makes no sense ends the conversation. It holds no text, file or command.
+- **It only touches whole windows of apps.** Dialogs, menus and windows that stay on top are left alone, and it never puts a window on top of everything.
+- **It reads nothing**: no settings, no saved file and nothing from the folder of fractalWM.
+- **It takes every DLL from Windows' own folder**, and needs none that Windows may not have. Windows looks for a missing one in folders that any program of the user can change.
+- **Only this user, on this PC, can reach it**, and programs with fewer rights than normal, such as a page in a browser, can't.
+- **It has its own version number**, which goes up when the helper changes. fractalWM does not use a helper with another number. It tells the user, who can choose the menu item again.
+- **It is one user's.** Permission from another account would put the helper in that account, where it can't move this user's windows. The helper sees that and does nothing.
+
+One risk stays. The file that asks for permission is next to fractalWM, where a harmful program of the user could replace it first. Windows would show the same question, because the file is not signed. Such a program can ask that question itself at any time, so it gains little. A certificate would solve it.
+
+Turning it off, or removing fractalWM, asks for permission once more and takes the helper, its folder and its task away. If fractalWM is killed, the second copy uses the helper to put administrator windows back.
+
+## Updates
+
+One minute after the start and then once a day, fractalWM asks GitHub for the address of its newest release, which ends in the version. Nothing else is read from the answer. Only three plain numbers that are higher than its own count as a new version.
+
+The user hears about each version once. The menu shows it until it is installed, because a notice is easy to miss. A click downloads the installer from fractalWM's own page on GitHub, over a connection that Windows checks, and opens it. If the download fails or stops halfway, nothing is opened and a notice says so.
+
+The installer is not signed, so whoever can publish a release on that page decides what runs. That is as it was when the user downloaded the file with a browser.
+
 ## Installer
 
 One file, without questions. A small window shows the icon, what happens and a progress bar, and closes by itself. A person who opens it gets fractalWM running. An installation without a window leaves fractalWM as it was: it runs again only if it ran before.
@@ -117,7 +151,9 @@ Pixels here are before display scaling.
 | Pictures of windows that don't fit | Float all windows, in the menu |
 | | Saved views, in the menu |
 | | Start when I sign in, in the menu |
+| | Dock administrator windows, in the menu |
 | The icon by the clock | |
+| Update to a new version, at the top of the menu, only when there is one | |
 | A row of tabs, only where windows share a place | The cross on a tab in the back, under the pointer |
 | How to begin, in a notice at the start, until something is docked | |
 | The drop slot, only while dragging | |

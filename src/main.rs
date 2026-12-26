@@ -5,12 +5,14 @@ mod dialog;
 mod events;
 mod keys;
 mod manager;
+mod reach;
 mod rescue;
 mod screen;
 mod shortcuts;
 mod stage;
 mod startup;
 mod tray;
+mod update;
 mod win;
 
 use std::collections::HashMap;
@@ -32,6 +34,7 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use events::{Command, Event};
@@ -105,6 +108,8 @@ fn main() {
                     clock for the menu.";
         manager.tray().notice("fractalWM is running", text);
     }
+    reach::start_soon(owner);
+    update::watch(owner);
     std::thread::spawn(watch_wheel);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     run(&mut manager);
@@ -212,6 +217,9 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         tray::MESSAGE => match lp as u32 {
             WM_LBUTTONUP => events::push(Event::Command(Command::Everything)),
             WM_RBUTTONUP => events::push(Event::Menu),
+            NIN_BALLOONUSERCLICK if tray::is_about_update() => {
+                events::push(Event::Picked(Command::Update));
+            }
             _ => {}
         },
         WM_COMMAND => {
@@ -234,6 +242,8 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             rescue::restore(None);
         }
         ask::MESSAGE => events::push(Event::Named),
+        reach::MESSAGE => events::push(Event::Helper),
+        update::MESSAGE => events::push(Event::Update),
         WM_CLOSE => events::push(Event::Command(Command::Quit)),
         m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => events::push(Event::TaskbarCreated),
         _ => return unsafe { DefWindowProcW(w, message, wp, lp) },
