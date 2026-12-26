@@ -369,6 +369,12 @@ pub fn known(w: WindowId) -> Known {
     }
 }
 
+/// Whether a window that was open then never closed.
+pub fn is_still_open(k: &Known) -> bool {
+    let now = known(k.window);
+    (now.process, now.started) == (k.process, k.started) && now.process != 0
+}
+
 /// Days since 1970.
 pub fn today() -> u32 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);

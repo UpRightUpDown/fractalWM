@@ -168,10 +168,14 @@ fn open_windows(desktop: usize, places: Vec<Edges>) -> Vec<Win> {
 }
 
 fn open(desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
+    open_kind("fractalWM.Test", desktop, windows)
+}
+
+fn open_kind(class: &str, desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
+    let class = wide(class);
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || unsafe {
         SetThreadDesktop(desktop as _);
-        let class = wide("fractalWM.Test");
         let info = WNDCLASSW {
             lpfnWndProc: Some(DefWindowProcW),
             hInstance: GetModuleHandleW(null()),
@@ -682,17 +686,19 @@ fn layouts_come_back() {
     let screen =
         [SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN].map(|what| unsafe { GetSystemMetrics(what) });
     let x = screen[0] + screen[1] + 4 * (right - left);
-    let lost = open(desktop, vec![("Lost".into(), [x, 220, x + 650, 700])])[0];
+    let lost = vec![("Lost".into(), [x, 220, x + 650, 700])];
+    let lost = open_kind("fractalWM.Other", desktop, lost)[0];
     wait_until("it to be brought back", || {
         let [l, _, r, _] = lost.edges();
         l > left && r < right
     });
     let place = [350, 220, 1000, 700];
-    let other = open(desktop, vec![("Another".into(), place)])[0];
+    let other = open_kind("fractalWM.Other", desktop, vec![("Window 1".into(), place)])[0];
     let floats = other.edges();
-    sleep(Duration::from_millis(1200));
+    // By then a window with another title would have it.
+    sleep(Duration::from_millis(4500));
     assert!(is_near(other.edges(), floats) && is_first(a));
-    // Two that look like it, and one of them was put where it is by the user. Neither is certain.
+    // Two that look like it. The user moves both, so both stay where they are.
     let twins = std::cell::OnceCell::new();
     app.hold_up(|| {
         let _ = twins.set(open(desktop, vec![("Window 1".into(), place); 2]));
@@ -705,16 +711,35 @@ fn layouts_come_back() {
         EVENT_OBJECT_NAMECHANGE,
     ];
     for event in events {
-        twins[0].tell(event);
+        twins.iter().for_each(|w| w.tell(event));
     }
-    sleep(Duration::from_millis(1200));
+    sleep(Duration::from_millis(4500));
     assert!(is_first(a) && twins.iter().all(|w| is_near(w.edges(), floats)));
     for w in twins {
         unsafe { PostMessageW(w.h(), WM_CLOSE, 0, 0) };
     }
     sleep(Duration::from_millis(500));
+    // One opens with another title, and one more a moment later with the old one. That one is
+    // certain, and the first one floats.
+    let changed = open(desktop, vec![("Untitled".into(), place)])[0];
+    sleep(Duration::from_millis(500));
     let b = open(desktop, vec![("Window 1".into(), place)])[0];
     wait_until("the second to be back", || is_first(b) && is_second(a));
+    sleep(Duration::from_millis(4500));
+    assert!(is_near(changed.edges(), floats) && is_first(b));
+    unsafe { PostMessageW(changed.h(), WM_CLOSE, 0, 0) };
+    // On its own it gets the place.
+    app.quit();
+    unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
+    let app = app.start_again();
+    wait_until("the one that is left once more", || is_first(a));
+    let b = open(desktop, vec![("Untitled".into(), place)])[0];
+    wait_until("it to have the place with another title", || {
+        is_first(b) && is_second(a)
+    });
+    let title = wide("Window 1");
+    unsafe { SendMessageW(b.h(), WM_SETTEXT, 0, title.as_ptr() as isize) };
+    sleep(Duration::from_millis(500));
 
     // One that has its own place does not stand in the way of another that looks like it.
     let twin = || open(desktop, vec![("Window 0".into(), place)])[0];

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fractalwm::layout::{NodeId, Rect, WindowId};
-use fractalwm::saved::{self, Board};
+use fractalwm::saved::{self, Board, Known};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -22,6 +22,11 @@ use crate::win::{self, Snapping};
 /// How long after it opened a window can still get its place in a saved layout. Later on, a title
 /// that happens to match must not pull away a window that is being used.
 const FRESH: Duration = Duration::from_secs(30);
+/// How long after a layout came back a window with another title can still get a place in it. The
+/// PC may be starting, and then the apps open one after another.
+const RETURNING: Duration = Duration::from_secs(600);
+/// By then, an app has opened its other windows too, and they have their titles.
+const SETTLED: Duration = Duration::from_secs(3);
 
 pub struct Manager {
     /// One for each monitor. There is always at least one.
@@ -795,7 +800,8 @@ impl Manager {
         if is_waiting || self.desktop.is_empty() {
             // Some apps change their title all the time, so later ones don't put this off.
             let soon = Instant::now() + Duration::from_millis(150);
-            self.check_waiting.get_or_insert(soon);
+            let at = self.check_waiting.map_or(soon, |at| at.min(soon));
+            self.check_waiting = Some(at);
         }
     }
 
@@ -822,7 +828,7 @@ impl Manager {
         if waiting.is_empty() {
             return changed;
         }
-        let (mut open, mut fresh) = (Vec::new(), HashSet::new());
+        let (mut open, mut fresh) = (Vec::new(), HashMap::new());
         for s in &self.screens {
             for (&w, window) in &s.desk.windows {
                 if s.desk.layout.node_of(w).is_some() || self.desktops.is_current(w) == Some(false)
@@ -830,8 +836,8 @@ impl Manager {
                     continue;
                 }
                 let known = now_known(w, window);
-                if alike && window.fresh.is_some_and(|at| at.elapsed() < FRESH) {
-                    fresh.insert(w);
+                if let Some(at) = window.fresh.filter(|at| alike && at.elapsed() < FRESH) {
+                    fresh.insert(w, at);
                 }
                 open.push(known);
             }
@@ -841,10 +847,11 @@ impl Manager {
         // Another one is found by its looks, so nothing else that floats here may look like it. It
         // has to be new as well, because the user may have put the others where they are.
         for (id, w) in saved::pair(&waiting, &open) {
-            if fresh.contains(&w) && !found.iter().any(|(i, o)| *i == id || *o == w) {
+            if fresh.contains_key(&w) && !found.iter().any(|(i, o)| *i == id || *o == w) {
                 found.push((id, w));
             }
         }
+        self.find_alike(&fresh, &open, &mut found);
         // Two monitors can want the same window. The one that it is on gets it.
         let is_elsewhere = |&(id, w): &(WindowId, WindowId)| {
             let s = self.holding(w).map(|i| &self.screens[i]);
@@ -873,6 +880,38 @@ impl Manager {
             changed.extend([i, j]);
         }
         changed
+    }
+
+    /// After a restart, an app can open its windows with other titles, or several that look the
+    /// same. Those go to the places that its windows had.
+    fn find_alike(
+        &mut self,
+        fresh: &HashMap<WindowId, Instant>,
+        open: &[Known],
+        found: &mut Vec<(WindowId, WindowId)>,
+    ) {
+        let returning = self.screens.iter().map(|s| &s.desk);
+        let returning = returning.filter(|desk| desk.since.elapsed() < RETURNING);
+        let mut waits: Vec<_> = returning
+            .flat_map(|desk| desk.waiting.iter())
+            .filter(|(id, k)| !found.iter().any(|(i, _)| i == *id) && !win::is_still_open(k))
+            .map(|(&id, k)| (id, k.clone()))
+            .collect();
+        // In the order of the layout, because these numbers count down.
+        waits.sort_by_key(|(id, _)| -id);
+        let is_free = |k: &&Known| {
+            fresh.contains_key(&k.window) && !found.iter().any(|(_, w)| *w == k.window)
+        };
+        let mut opens: Vec<_> = open.iter().filter(is_free).cloned().collect();
+        opens.sort_by_key(|k| (fresh[&k.window], k.window));
+        let pairs = saved::alike(&waits, &opens);
+        let newest = pairs.iter().map(|(_, w)| fresh[w]).max();
+        match newest.map(|at| at + SETTLED) {
+            Some(at) if at > Instant::now() => {
+                self.check_waiting = Some(self.check_waiting.map_or(at, |old| old.min(at)));
+            }
+            _ => found.extend(pairs),
+        }
     }
 
     /// All layouts, as text.

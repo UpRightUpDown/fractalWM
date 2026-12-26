@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use fractalwm::camera::View;
 use fractalwm::layout::{Layout, Rect, Side, WindowId};
-use fractalwm::saved::{App, Board, Known, pair, read, write};
+use fractalwm::saved::{App, Board, Known, alike, pair, read, write};
 
 const SCREEN: Rect = Rect {
     x: 0.0,
@@ -168,4 +168,56 @@ fn only_a_window_that_is_certainly_the_same_gets_its_place_back() {
     let mut found = pair(&two, &mixed);
     found.sort();
     assert_eq!(found, [(-2, 8), (-1, 1)]);
+}
+
+#[test]
+fn after_a_restart_the_windows_of_an_app_go_to_its_places_by_what_their_titles_share() {
+    let app = |window, program: &str, title: &str| {
+        let mut k = known(window, title);
+        k.app.program = program.into();
+        k
+    };
+    let notes = r"C:\Notes\notes.exe";
+    let find = |waits: &[Known], open: &[Known]| {
+        let waits: Vec<_> = waits.iter().map(|k| (-k.window, k.clone())).collect();
+        let mut found = alike(&waits, open);
+        found.sort_by_key(|(id, _)| -id);
+        found
+    };
+    let plan = app(1, notes, "Plan.txt - Notes");
+    let budget = app(2, notes, "Budget 2026 - Notes");
+    // Another title says enough when it is the same app.
+    let other = app(7, notes, "Untitled - Notes");
+    assert_eq!(
+        find(std::slice::from_ref(&plan), std::slice::from_ref(&other)),
+        [(-1, 7)]
+    );
+    // The one that shares most with the old title goes first, and the rest gets what is left.
+    let more = app(8, notes, "Budget 2027 - Notes");
+    let both = [plan.clone(), budget.clone()];
+    assert_eq!(
+        find(&both, &[more.clone(), other.clone()]),
+        [(-1, 7), (-2, 8)]
+    );
+    assert_eq!(find(&both, &[more]), [(-2, 8)]);
+    // Two that look the same go in order.
+    let twins = [app(1, notes, "New tab"), app(2, notes, "New tab")];
+    let opened = [app(7, notes, "New tab"), app(8, notes, "New tab")];
+    assert_eq!(find(&twins, &opened), [(-1, 7), (-2, 8)]);
+    // An update can move a program to another folder.
+    let updated = app(7, r"C:\Notes 2\NOTES.exe", "Plan.txt - Notes");
+    assert_eq!(find(std::slice::from_ref(&plan), &[updated]), [(-1, 7)]);
+    // Another app, or another kind of window, never.
+    let mail = app(7, r"C:\Mail\mail.exe", "Plan.txt - Notes");
+    let mut kind = app(8, notes, "Plan.txt - Notes");
+    kind.app.class = "Settings".into();
+    assert_eq!(find(&[plan], &[mail, kind]), []);
+    // One program shows the windows of all Store apps, so there only the title can tell.
+    let store = r"C:\Windows\System32\ApplicationFrameHost.exe";
+    let clock = app(1, store, "Clock");
+    assert_eq!(
+        find(std::slice::from_ref(&clock), &[app(7, store, "Settings")]),
+        []
+    );
+    assert_eq!(find(&[clock], &[app(7, store, "Clock - Timer")]), [(-1, 7)]);
 }

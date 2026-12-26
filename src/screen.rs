@@ -240,6 +240,8 @@ pub struct Desk {
     recent: Vec<WindowId>,
     /// Saved windows that have a hidden place in the layout, until they open again.
     pub waiting: HashMap<WindowId, Known>,
+    /// When it was made, for a saved layout the time that it came back.
+    pub since: Instant,
     /// What the camera showed when the layout was saved, until the windows there are back.
     resume: Option<NodeId>,
     /// The tabs of which the user maximised one, so that it covers the row of tabs, and what the
@@ -256,6 +258,7 @@ impl Desk {
             windows: HashMap::new(),
             recent: Vec::new(),
             waiting: HashMap::new(),
+            since: Instant::now(),
             resume: None,
             filled: None,
         }
