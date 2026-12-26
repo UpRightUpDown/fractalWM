@@ -839,10 +839,8 @@ impl Screen {
     /// came from when it was being dragged from another monitor.
     pub fn remove(&mut self, w: WindowId) -> Option<Came> {
         let window = self.forget(w)?;
-        if window.ours {
-            // It may come back, and nothing else knows where it was.
-            window.place.apply(w);
-        }
+        // It may come back, and nothing else knows where it was.
+        window.put_back(w);
         // Closed while it was being dragged. The others had made room for it.
         let dragged = self.drag.take_if(|d| d.window == w);
         let was_dragged = dragged.is_some();
