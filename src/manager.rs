@@ -327,8 +327,7 @@ impl Manager {
             Event::TaskbarCreated => {
                 self.check_tray = Some(Instant::now());
                 self.check_desktops = Some(Instant::now());
-                let stages = self.screens.iter_mut().map(|s| &mut s.stage);
-                stages.for_each(|s| s.show_wallpaper());
+                self.screens.iter_mut().for_each(Screen::explorer_is_back);
             }
             Event::Menu => {
                 let s = &self.screens[self.active()];

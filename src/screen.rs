@@ -1613,6 +1613,15 @@ impl Screen {
         }
     }
 
+    /// Explorer made a new desktop window, so the wallpaper needs a new picture. That lands on top
+    /// of the pictures of the windows, so those are made again too.
+    pub fn explorer_is_back(&mut self) {
+        self.stage.show_wallpaper();
+        if self.stage.is_visible() {
+            self.show(false);
+        }
+    }
+
     /// See where the user left the windows that fractalWM has not moved.
     fn read_places(&mut self) {
         // A window that is being dragged was read when the drag began.
