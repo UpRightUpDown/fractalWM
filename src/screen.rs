@@ -9,7 +9,8 @@ use fractalwm::camera::{Camera, left_of};
 use fractalwm::layout::{Axis, Gap, Layout, NodeId, Rect, Tab, WindowId};
 use fractalwm::saved::{self, Board, Known};
 use fractalwm::scene::{
-    Drop, Fit, GAP, Scene, drop_window, fit, float_home, float_place, keep_views,
+    Drop, Fit, GAP, Scene, behind_picture, close_button, drop_window, fit, float_home, float_place,
+    keep_views, on_screen,
 };
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -30,6 +31,11 @@ const DWELL: Duration = Duration::from_millis(90);
 const UNSURE: Duration = Duration::from_millis(200);
 /// Closing a window makes Windows activate another one. Within this time that is not the user.
 const AFTER_CLOSE: Duration = Duration::from_millis(400);
+
+/// How far from its row a tab goes before its window comes out.
+const TEAR: f64 = 24.0;
+/// How long the pointer stays on something before its name shows.
+const HOVER: Duration = Duration::from_millis(500);
 
 /// How many days a saved layout keeps the place of a window that does not come back.
 const KEEP: u32 = 30;
@@ -105,6 +111,8 @@ pub enum Part {
     /// Of a window that is not in use, or its icon.
     Picture(WindowId),
     Tab(WindowId),
+    /// The button that closes a tab.
+    Close(WindowId),
 }
 
 struct Motion {
@@ -375,6 +383,14 @@ pub fn is_forgotten(k: &Known) -> bool {
     k.day < win::today().saturating_sub(KEEP)
 }
 
+/// A tab on the way to another place in its row.
+struct TabDrag {
+    window: WindowId,
+    /// How far from its left side the pointer took hold of it.
+    grip: f64,
+    before: Layout,
+}
+
 struct GapDrag {
     gap: Gap,
     from: (f64, f64),
@@ -395,7 +411,12 @@ pub struct Screen {
     motion: Option<Motion>,
     pub drag: Option<Drag>,
     gap_drag: Option<GapDrag>,
+    tab_drag: Option<TabDrag>,
     hover: Option<Part>,
+    /// When to show the name of what is under the pointer.
+    name_at: Option<Instant>,
+    /// The tab on which the middle button went down.
+    middle: Option<WindowId>,
     /// What was under the pointer when the button went down, and where that was.
     pressed: Option<(Part, (f64, f64))>,
     /// The last time the button went down, that was on something.
@@ -434,7 +455,10 @@ impl Screen {
             motion: None,
             drag: None,
             gap_drag: None,
+            tab_drag: None,
             hover: None,
+            name_at: None,
+            middle: None,
             pressed: None,
             was_on_part: false,
             pile: Vec::new(),
@@ -456,12 +480,13 @@ impl Screen {
     /// Whether the user holds a mouse button here.
     pub fn is_grabbed(&self) -> bool {
         let has_picture = self.drag.as_ref().is_some_and(|d| d.grip.is_some());
-        self.pressed.is_some() || self.gap_drag.is_some() || has_picture
+        let has_part = self.gap_drag.is_some() || self.tab_drag.is_some();
+        self.pressed.is_some() || has_part || has_picture
     }
 
     /// Whether the layout is only a suggestion, in the middle of a drag.
     pub fn is_undecided(&self) -> bool {
-        self.drag.is_some() || self.gap_drag.is_some()
+        self.drag.is_some() || self.gap_drag.is_some() || self.tab_drag.is_some()
     }
 
     /// Leave this virtual desktop for another one, or end altogether. Windows stay where they are.
@@ -470,10 +495,14 @@ impl Screen {
         if let Some(g) = self.gap_drag.take() {
             self.desk.layout = g.before;
         }
+        if let Some(t) = self.tab_drag.take() {
+            self.desk.layout = t.before;
+        }
         if let Some(d) = self.drag.take() {
             (self.desk.layout, self.desk.camera) = d.before;
         }
-        (self.hover, self.pressed, self.reveal) = (None, None, None);
+        (self.pressed, self.middle, self.reveal) = (None, None, None);
+        self.unhover();
         self.stage.hide();
         std::mem::replace(&mut self.desk, next)
     }
@@ -511,12 +540,17 @@ impl Screen {
         if self.check_sizes.take_if(due).is_some() {
             self.look_at_sizes();
         }
+        if self.name_at.take_if(due).is_some()
+            && let Some(Part::Picture(w) | Part::Tab(w)) = self.hover
+        {
+            self.stage.show_name(Some(&win::title(w)), self.dpi);
+        }
         if let Some((_, w)) = self.left.take_if(|(at, _)| due(at)) {
             self.leave_full(w);
         }
         let reveal = self.reveal.map(|(at, _)| at).filter(|_| !is_dragging);
         let left = self.left.map(|(at, _)| at);
-        [reveal, self.redraw, self.check_sizes, left]
+        [reveal, self.redraw, self.check_sizes, left, self.name_at]
             .into_iter()
             .flatten()
             .min()
@@ -666,7 +700,7 @@ impl Screen {
 
     /// The same, without showing it yet.
     fn edit(&mut self, f: impl Fn(&mut Layout)) {
-        if self.gap_drag.take().is_some() {
+        if self.gap_drag.take().is_some() | self.tab_drag.take().is_some() {
             self.refocus = true;
             self.stage.capture(false);
         }
@@ -1079,13 +1113,13 @@ impl Screen {
                 };
             }
         };
-        // A window that can't be resized sits in the middle of its place.
-        let to = if w.resizable {
-            r
-        } else {
-            centred(r, w.min.0 * scale, w.min.1 * scale)
+        // A window that can't have the shape of its place sits in the middle of it.
+        let (width, height) = match how {
+            _ if !w.resizable => w.min,
+            How::Picture => behind_picture(r, w.min, self.area, scale),
+            _ => (r.w, r.h),
         };
-        let (width, height) = (to.w / scale, to.h / scale);
+        let to = centred(r, width * scale, height * scale);
         let real = self.on_screen(Rect {
             w: width,
             h: height,
@@ -1153,13 +1187,13 @@ impl Screen {
         }
     }
 
-    /// Apps don't draw what is off the screen, and that would show in their pictures.
     fn on_screen(&self, r: Rect) -> Rect {
-        Rect {
-            x: r.x.min(self.area.right() - r.w).max(self.area.x),
-            y: r.y.min(self.area.bottom() - r.h).max(self.area.y),
-            ..r
-        }
+        let is_large = r.w > self.area.w || r.h > self.area.h;
+        let monitors: Vec<_> = match is_large {
+            true => win::monitors().iter().map(|m| m.all).collect(),
+            false => Vec::new(),
+        };
+        on_screen(r, self.area, &monitors)
     }
 
     /// Whether a video or a game that fills this monitor is in use.
@@ -1266,7 +1300,7 @@ impl Screen {
         let mut start: Vec<_> = moves.iter().map(|&(w, from, _)| (w, from)).collect();
         let held_picture = self.held_picture();
         start.extend(held_picture);
-        self.hover = None;
+        self.unhover();
         self.stage.show_pictures(&start);
         self.draw_marks(true);
         let held = self.held().filter(|_| held_picture.is_none());
@@ -1393,7 +1427,18 @@ impl Screen {
             .iter()
             .filter(|(_, r)| r.intersects(&self.area));
         marks.extend(strips.map(|(_, r)| Mark::Strip(*r)));
-        for &(w, place) in &tabs {
+        let slid = self.tab_drag.as_ref().and_then(|t| {
+            let (r, _) = scene.slide(&self.desk.layout, t.window, win::cursor().0 - t.grip)?;
+            Some((t.window, r))
+        });
+        let others = tabs
+            .iter()
+            .filter(|(w, _)| slid.is_none_or(|(s, _)| s != *w));
+        for (w, place) in others.copied().chain(slid) {
+            let is_hovered = slid.is_some_and(|(s, _)| s == w)
+                || [Part::Tab(w), Part::Close(w)]
+                    .map(Some)
+                    .contains(&self.hover);
             let leaf = self.desk.layout.node_of(w);
             if let Some(icon) = self.desk.windows.get(&w).and_then(|w| w.small.as_ref()) {
                 marks.push(Mark::Tab {
@@ -1401,14 +1446,15 @@ impl Screen {
                     icon,
                     title: win::title(w),
                     is_front: leaf.and_then(|id| self.desk.layout.window_of(id)) == Some(w),
-                    is_hovered: self.hover == Some(Part::Tab(w)),
+                    is_hovered,
+                    is_closing: self.hover == Some(Part::Close(w)),
                 });
             }
         }
         if !moving {
             for (w, r) in self.piled(How::Icon) {
                 if let Some(icon) = &self.desk.windows[&w].icon {
-                    marks.push(Mark::Icon(r, icon));
+                    marks.push(Mark::Icon(r, icon, win::title(w)));
                 }
             }
             if let Some(Part::Picture(w)) = self.hover
@@ -1652,7 +1698,7 @@ impl Screen {
             grip: Some(grip),
             came: None,
         });
-        self.hover = None;
+        self.unhover();
         set_pointer(IDC_ARROW);
         self.settle();
         // So that Esc reaches the backdrop, and not the app that was in use.
@@ -2088,8 +2134,14 @@ impl Screen {
     /// The tab or picture at a point.
     pub fn hit(&self, point: (f64, f64)) -> Option<Part> {
         let tabs = self.scene().tabs(&self.desk.layout);
-        if let Some((w, _)) = tabs.into_iter().find(|(_, r)| r.contains(point)) {
-            return Some(Part::Tab(w));
+        if let Some((w, r)) = tabs.into_iter().find(|(_, r)| r.contains(point)) {
+            let button = close_button(r, self.dpi);
+            let is_button = button.is_some_and(|r| r.contains(point));
+            return Some(if is_button {
+                Part::Close(w)
+            } else {
+                Part::Tab(w)
+            });
         }
         // Icons are drawn over the pictures.
         let mut from_top = self
@@ -2146,21 +2198,25 @@ impl Screen {
             self.show(false);
             return;
         }
+        if self.tab_drag.is_some() {
+            self.slide_tab(point);
+            return;
+        }
         if let Some((part, from)) = self.pressed {
             if (point.0 - from.0).hypot(point.1 - from.1) > 8.0 * self.dpi {
-                self.pressed = None;
-                let (Part::Picture(w) | Part::Tab(w)) = part;
-                let Some(mut r) = self.desk.windows.get(&w).map(|w| w.now) else {
-                    return;
-                };
-                if let Part::Tab(_) = part {
-                    // Its window is as large as all of the place, which would hide the rest.
-                    let scale = (260.0 * self.dpi / r.w).min(1.0);
-                    let (w, h) = (r.w * scale, r.h * scale);
-                    let (x, y) = (from.0 - w / 2.0, from.1 - 12.0 * self.dpi);
-                    r = Rect { x, y, w, h };
+                match part {
+                    Part::Picture(w) => {
+                        self.pressed = None;
+                        if let Some(r) = self.desk.windows.get(&w).map(|w| w.now) {
+                            self.start_picture_drag(w, from, r);
+                        }
+                    }
+                    Part::Tab(w) => {
+                        self.pressed = None;
+                        self.start_tab_drag(w, from);
+                    }
+                    Part::Close(_) => {}
                 }
-                self.start_picture_drag(w, from, r);
             }
             return;
         }
@@ -2182,15 +2238,69 @@ impl Screen {
         self.set_hover(hit);
     }
 
+    fn start_tab_drag(&mut self, w: WindowId, from: (f64, f64)) {
+        let tabs = self.scene().tabs(&self.desk.layout);
+        let Some((_, tab)) = tabs.into_iter().find(|(t, _)| *t == w) else {
+            return;
+        };
+        self.unhover();
+        self.tab_drag = Some(TabDrag {
+            window: w,
+            grip: from.0 - tab.x,
+            before: self.desk.layout.clone(),
+        });
+        // So that Esc reaches the backdrop.
+        self.focus_backdrop();
+        self.slide_tab(win::cursor());
+    }
+
+    /// A tab follows the pointer along its row. Away from the row, its window comes out.
+    fn slide_tab(&mut self, point: (f64, f64)) {
+        let Some(t) = &self.tab_drag else { return };
+        let (scene, w) = (self.scene(), t.window);
+        let leaf = self.desk.layout.node_of(w);
+        let strip = scene.strips.iter().find(|(id, _)| Some(*id) == leaf);
+        let is_near = strip.is_some_and(|(_, r)| r.inset(-TEAR * self.dpi).contains(point));
+        let slid = scene.slide(&self.desk.layout, w, point.0 - t.grip);
+        if let Some((_, to)) = slid.filter(|_| is_near) {
+            self.desk.layout = t.before.clone();
+            self.desk.layout.move_tab(w, to);
+            self.draw_marks(false);
+            return;
+        }
+        self.desk.layout = self.tab_drag.take().expect("seen above").before;
+        let Some(r) = self.desk.windows.get(&w).map(|w| w.now) else {
+            return;
+        };
+        // Its window is as large as all of the place, which would hide the rest.
+        let scale = (260.0 * self.dpi / r.w).min(1.0);
+        let r = Rect {
+            x: point.0 - r.w * scale / 2.0,
+            y: point.1 - 12.0 * self.dpi,
+            w: r.w * scale,
+            h: r.h * scale,
+        };
+        self.start_picture_drag(w, point, r);
+    }
+
     pub fn set_hover(&mut self, part: Option<Part>) {
         if self.hover != part && self.motion.is_none() {
+            self.unhover();
             self.hover = part;
+            self.name_at = part.map(|_| Instant::now() + HOVER);
             self.draw_marks(false);
         }
     }
 
+    fn unhover(&mut self) {
+        (self.hover, self.name_at) = (None, None);
+        self.stage.show_name(None, self.dpi);
+    }
+
     pub fn mouse_down(&mut self) {
         let point = win::cursor();
+        self.name_at = None;
+        self.stage.show_name(None, self.dpi);
         self.pressed = self.hit(point).map(|part| (part, point));
         self.was_on_part = self.pressed.is_some();
         if self.pressed.is_some() {
@@ -2214,7 +2324,12 @@ impl Screen {
     pub fn mouse_up(&mut self) -> Option<(WindowId, Came)> {
         let picture = self.held_picture();
         let was_gap = self.gap_drag.take().is_some();
+        let tab = self.tab_drag.take();
         self.stage.capture(false);
+        if let Some(t) = tab {
+            self.select(t.window);
+            return None;
+        }
         let back = picture.and_then(|(w, _)| Some((w, self.end_drag(w)?)));
         if was_gap {
             self.refocus = true;
@@ -2226,6 +2341,7 @@ impl Screen {
         let pressed = self.pressed.take().map(|(part, _)| part);
         match pressed.filter(|_| self.hit(win::cursor()) == pressed) {
             Some(Part::Tab(w)) => self.select(w),
+            Some(Part::Close(w)) => win::close(w),
             Some(Part::Picture(w)) => {
                 self.desk.used(w);
                 let to = self
@@ -2243,10 +2359,35 @@ impl Screen {
     /// A double click on nothing in particular shows the Desktop on its own.
     pub fn double_click(&mut self) {
         let point = win::cursor();
+        // Two quick clicks on a row of tabs are two clicks.
+        if let Some(Part::Tab(_) | Part::Close(_)) = self.hit(point) {
+            self.mouse_down();
+            return;
+        }
         // The first click may have moved what was there out of the way.
         if !self.was_on_part && self.hit(point).is_none() && self.gap_at(point).is_none() {
             let desktop = self.desk.layout.desktop();
             self.look(|camera, _| camera.go(desktop));
+        }
+    }
+
+    /// The middle button closes a tab.
+    pub fn middle_down(&mut self) {
+        self.middle = self.tab_at(win::cursor());
+    }
+
+    pub fn middle_up(&mut self) {
+        let is_free = !self.is_grabbed() && !self.is_undecided();
+        let pressed = self.middle.take().filter(|_| is_free);
+        if let Some(w) = pressed.filter(|_| self.tab_at(win::cursor()) == pressed) {
+            win::close(w);
+        }
+    }
+
+    fn tab_at(&self, point: (f64, f64)) -> Option<WindowId> {
+        match self.hit(point) {
+            Some(Part::Tab(w) | Part::Close(w)) => Some(w),
+            _ => None,
         }
     }
 
@@ -2255,6 +2396,11 @@ impl Screen {
         self.pressed = None;
         if let Some(g) = self.gap_drag.take() {
             self.desk.layout = g.before;
+            self.refocus = true;
+            self.show(false);
+        }
+        if let Some(t) = self.tab_drag.take() {
+            self.desk.layout = t.before;
             self.refocus = true;
             self.show(false);
         }

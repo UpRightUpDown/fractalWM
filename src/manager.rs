@@ -374,6 +374,8 @@ impl Manager {
                 }
             }
             Event::DoubleClick => self.pointed().double_click(),
+            Event::MiddleDown => self.pointed().middle_down(),
+            Event::MiddleUp => self.pointed().middle_up(),
         }
     }
 

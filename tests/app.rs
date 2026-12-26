@@ -837,8 +837,10 @@ fn windows_come_back_in_the_state_they_were_in() {
     });
     sleep(Duration::from_millis(500));
     app.pick(FLOAT_ALL);
-    wait_until("it to be maximised after floating", is_maximised);
-    assert!(is_near(normal(a), small), "{:?}", normal(a));
+    // It is maximised all the time, but only now with the size that it had.
+    wait_until("it to be maximised after floating", || {
+        is_maximised() && is_near(normal(a), small)
+    });
     sleep(Duration::from_millis(500));
     // fractalWM can be late, and then the window is small already when it hears of the drag, or
     // even of a change before that.
@@ -976,6 +978,26 @@ fn windows_share_a_place_as_tabs() {
     wait_until("both to be back", || {
         is_near(a.edges(), before[0]) && is_near(b.edges(), before[1])
     });
+
+    // The middle button closes the tab under the pointer.
+    let app = app.start_again();
+    wait_until("the tabs once more", || shows(a, b));
+    sleep(Duration::from_millis(500));
+    a.tell(EVENT_SYSTEM_FOREGROUND);
+    app.press(FOCUSED);
+    wait_until("the tabs to fill the screen once more", || {
+        a.edges()[2] == right
+    });
+    sleep(Duration::from_millis(500));
+    for message in [WM_MBUTTONDOWN, WM_MBUTTONUP] {
+        unsafe { PostMessageW(backdrop().h(), message, 0, 0) };
+    }
+    wait_until("the first tab to close", || unsafe { IsWindow(a.h()) } == 0);
+    wait_until("the other to have the screen", || {
+        is_maximised(b) && is_near(b.edges(), [left, top, right, bottom])
+    });
+    app.quit();
+    wait_until("the other to be back", || is_near(b.edges(), before[1]));
 }
 
 fn shows_alone(front: Win, back: Win) -> bool {

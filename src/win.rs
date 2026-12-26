@@ -520,6 +520,15 @@ pub fn maximise(w: WindowId) {
     unsafe { ShowWindowAsync(hwnd(w), SW_SHOWMAXIMIZED) };
 }
 
+/// Ask a window to close, as its own button does. Its app may have a question first, and may bring
+/// that to the front.
+pub fn close(w: WindowId) {
+    unsafe {
+        AllowSetForegroundWindow(process(w));
+        PostMessageW(hwnd(w), WM_SYSCOMMAND, SC_CLOSE as usize, 0);
+    }
+}
+
 pub fn cursor() -> (f64, f64) {
     let mut p = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut p) };
