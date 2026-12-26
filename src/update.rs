@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{Error, Result, Write};
 use std::mem::take;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{sleep, spawn};
@@ -42,7 +42,7 @@ pub enum Next {
     #[default]
     None,
     Found(String),
-    /// It is on its way here.
+    /// It is on its way here, or its installer is open.
     Coming(String),
 }
 
@@ -137,7 +137,8 @@ pub fn install(owner: HWND) {
     drop(state);
     let owner = owner as isize;
     spawn(move || {
-        let done = fetch(&version);
+        // The installer ends fractalWM. It comes to its own end first when something is wrong.
+        let done = fetch(&version).and_then(|mut setup| setup.wait());
         let mut state = self::state();
         state.has_failed = done.is_err();
         state.next = Next::Found(version);
@@ -146,7 +147,7 @@ pub fn install(owner: HWND) {
     });
 }
 
-fn fetch(version: &str) -> Result<()> {
+fn fetch(version: &str) -> Result<Child> {
     let answer = Answer::to(&release::download(version), true)?;
     if answer.number(WINHTTP_QUERY_STATUS_CODE)? != 200 {
         return Err(Error::other("GitHub does not have it"));
@@ -163,7 +164,7 @@ fn fetch(version: &str) -> Result<()> {
     file.write_all(&program)?;
     drop(file);
     // Something that scans files can still have it open.
-    rescue::patiently(100, || Command::new(&path).spawn()).map(drop)
+    rescue::patiently(100, || Command::new(&path).spawn())
 }
 
 /// Closes what WinHTTP opened.

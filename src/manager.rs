@@ -352,7 +352,10 @@ impl Manager {
             Event::Helper => self.helper_changed(),
             Event::Update => {
                 if let Some(version) = update::news() {
-                    self.tray().notice_update(&version);
+                    let text = "Click here for the menu, which now starts with the update. Your \
+                                windows keep their places.";
+                    self.tray()
+                        .notice(&format!("fractalWM {version} is out"), text);
                 }
                 if update::has_failed() {
                     let text = "Nothing changed. Try it again later from the menu.";
@@ -424,7 +427,7 @@ impl Manager {
                     self.tray().notice(title, &e.to_string());
                 }
             }
-            Command::Administrator => reach::turn(self.tray().owner(), !reach::is_there()),
+            Command::Administrator => reach::turn(self.tray().owner(), !reach::is_on()),
             Command::Update => update::install(self.tray().owner()),
             _ if !s.is_active() || is_dragging => {}
             Command::NameView => {
@@ -605,7 +608,7 @@ impl Manager {
         if reach::was_lost() {
             let screens = self.screens.iter_mut();
             screens
-                .filter(|s| s.drag.is_none() && s.stage.is_visible())
+                .filter(|s| s.drag.is_none() && s.is_active())
                 .for_each(|s| s.show(false));
         }
         // The menu left the keyboard to Windows' question.

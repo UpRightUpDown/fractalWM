@@ -1349,8 +1349,16 @@ impl Screen {
         match held.or(self.shared.held.get()) {
             Some(held) => {
                 self.stage.show_below(held);
-                for (w, ..) in &moves {
-                    win::stack_below(*w, self.stage.id(), self.stage.id());
+                // The backdrop goes to the bottom when an administrator window is held, and then
+                // the windows that are out of view are above it too.
+                let is_out = |w: &WindowId| {
+                    let window = self.desk.windows.get(&top_owner(*w));
+                    window.is_some_and(|w| w.how == How::Covered)
+                };
+                let covered = stack.iter().copied().filter(is_out);
+                let covered = covered.filter(|_| win::is_refused(held));
+                for w in moves.iter().map(|(w, ..)| *w).chain(covered) {
+                    win::stack_below(w, self.stage.id(), self.stage.id());
                 }
             }
             None => self.stage.show_below(HWND_TOPMOST as WindowId),
@@ -1515,6 +1523,7 @@ impl Screen {
                     is_front: leaf.and_then(|id| self.desk.layout.window_of(id)) == Some(w),
                     is_hovered,
                     is_closing: self.hover == Some(Part::Close(w)),
+                    can_close: !win::is_refused(w),
                 });
             }
         }
@@ -2231,7 +2240,7 @@ impl Screen {
         let tabs = self.scene().tabs(&self.desk.layout);
         if let Some((w, r)) = tabs.into_iter().find(|(_, r)| r.contains(point)) {
             let button = close_button(r, self.dpi);
-            let is_button = button.is_some_and(|r| r.contains(point));
+            let is_button = button.is_some_and(|r| r.contains(point)) && !win::is_refused(w);
             return Some(if is_button {
                 Part::Close(w)
             } else {
@@ -2474,6 +2483,7 @@ impl Screen {
     pub fn middle_up(&mut self) {
         let is_free = !self.is_grabbed() && !self.is_undecided();
         let pressed = self.middle.take().filter(|_| is_free);
+        let pressed = pressed.filter(|&w| !win::is_refused(w));
         if let Some(w) = pressed.filter(|_| self.tab_at(win::cursor()) == pressed) {
             win::close(w);
         }

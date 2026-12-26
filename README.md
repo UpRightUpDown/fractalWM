@@ -12,7 +12,7 @@ You need Windows 11.
 2. Open it. It asks nothing: it installs fractalWM for you only, and starts it.
 3. Windows may say that it protected your PC, because the file is not signed: that needs a certificate that costs money every year. Click **More info**, then **Run anyway**.
 
-When there is a new version, fractalWM tells you once, and its menu starts with **Update to** that version. Click it, and fractalWM downloads the new version and installs it. Your windows go back to where they were for a moment, and then the layout returns. You can also open the setup file of a new version yourself.
+When there is a new version, fractalWM tells you once, and its menu starts with **Update to** that version. A click on the notice opens the menu too. Choose that item, and fractalWM downloads the new version and installs it. Your windows go back to where they were for a moment, and then the layout returns. You can also open the setup file of a new version yourself.
 
 To remove fractalWM, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
 
@@ -70,7 +70,7 @@ Windows does not let a normal app move windows that run as administrator, such a
 
 fractalWM then puts a small helper in `C:\Program Files\fractalWM`, which runs as administrator while fractalWM runs. The helper can move, resize, maximise, restore and restack windows. It can't type, click, read what is in a window, open files or start programs. Any other program on your PC can ask it for the same things, so in the worst case one could move your administrator windows around. Choose the menu item again to take the helper away. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
 
-While you use an administrator window, Alt and scroll does not work, because Windows does not tell other programs about the wheel then. The shortcuts do.
+Two things work differently for an administrator window. Its tab has no cross, because the helper can't close windows, so close it with its own button. And while you use it, Alt and scroll does not work, because Windows does not tell other programs about the wheel then. The shortcuts do.
 
 ## Work on it
 

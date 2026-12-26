@@ -27,10 +27,13 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath}
 pub const VERSION: u8 = 1;
 /// How the helper's own file ends when it was started to put itself in place, or to go.
 pub const DONE: u32 = 0;
-/// Another user's password was given, and that user is not the one who runs fractalWM.
-pub const OTHER_USER: u32 = 3;
+/// Another user's password was given, and that user is not the one who runs fractalWM. Windows keeps
+/// this bit free for programs, so none of its own errors looks like this.
+pub const OTHER_USER: u32 = 1 << 29;
 
 pub const EXE: &str = "fractalwm-helper.exe";
+/// An event that fractalWM sets when it no longer needs the helper that is about to go.
+pub const LET_GO: &str = "fractalWM.LetGo";
 /// The start of the name of its task. Each user has one.
 pub const TASK: &str = "fractalWM.Helper.";
 

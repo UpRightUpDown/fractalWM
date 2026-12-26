@@ -2,7 +2,6 @@
 
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use fractalwm::layout::Rect;
 use fractalwm::paint::Canvas;
@@ -40,13 +39,6 @@ const NAME: usize = 3000;
 /// To install the next version.
 const UPDATE: usize = 4000;
 
-/// The last notice was about a new version, and a click on it installs that.
-static IS_ABOUT_UPDATE: AtomicBool = AtomicBool::new(false);
-
-pub fn is_about_update() -> bool {
-    IS_ABOUT_UPDATE.load(Ordering::Relaxed)
-}
-
 /// A saved view in the menu.
 pub struct ViewItem {
     pub name: String,
@@ -81,19 +73,8 @@ impl Tray {
         self.owner
     }
 
+    /// A click on any notice opens the menu. Windows does not say which notice it was.
     pub fn notice(&self, title: &str, text: &str) {
-        IS_ABOUT_UPDATE.store(false, Ordering::Relaxed);
-        self.show(title, text);
-    }
-
-    pub fn notice_update(&self, version: &str) {
-        IS_ABOUT_UPDATE.store(true, Ordering::Relaxed);
-        let text = "Click here to install it, or do that later from the menu. Your windows keep \
-                    their places.";
-        self.show(&format!("fractalWM {version} is out"), text);
-    }
-
-    fn show(&self, title: &str, text: &str) {
         let mut data = self.data(NIF_INFO);
         copy(title, &mut data.szInfoTitle);
         copy(text, &mut data.szInfo);
@@ -137,7 +118,7 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) -> Option<Command>
         let next = match update::next() {
             Next::None => None,
             Next::Found(version) => Some((format!("Update to {version}"), MF_STRING)),
-            Next::Coming(version) => Some((format!("Downloading {version}..."), MF_GRAYED)),
+            Next::Coming(version) => Some((format!("Updating to {version}..."), MF_GRAYED)),
         };
         if let Some((text, state)) = next {
             AppendMenuW(menu, state, UPDATE, wide(&text).as_ptr());
@@ -149,7 +130,7 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) -> Option<Command>
             }
             let tick = match item {
                 Some((_, Command::SignIn)) if startup::is_on() => MF_CHECKED,
-                Some((_, Command::Administrator)) if reach::is_there() => MF_CHECKED,
+                Some((_, Command::Administrator)) if reach::is_on() => MF_CHECKED,
                 _ => MF_UNCHECKED,
             };
             match item {

@@ -8,7 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::{Error, Read, Result, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use std::process::exit;
 use std::ptr::null_mut;
@@ -17,9 +17,11 @@ use std::thread::{sleep, spawn};
 use std::time::Duration;
 
 use fractalwm::acts::{Act, SIZE, answers};
-use fractalwm::helper::{self, DONE, EXE, OTHER_USER, TASK, VERSION};
+use fractalwm::helper::{self, DONE, EXE, LET_GO, OTHER_USER, TASK, VERSION};
 use fractalwm::layout::WindowId;
-use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -27,6 +29,9 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::{
+    OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -164,7 +169,8 @@ fn allowed(act: Act) -> Option<Act> {
             // Only one of them counts, and the other can be on top of everything for a moment.
             let to = if answers(w) { above } else { later };
             let (above, later) = (to, to);
-            is_plain(to).then_some(Act::Below { w, above, later })?
+            // What is put next to a window that stays on top stays on top too.
+            (is_whole(to) && !is_topmost(to)).then_some(Act::Below { w, above, later })?
         }
         act => act,
     };
@@ -173,7 +179,7 @@ fn allowed(act: Act) -> Option<Act> {
     let is_visible = unsafe { IsWindowVisible(w as _) != 0 };
     let is_fine = match act {
         // The dialogs of an app go down with its window.
-        Act::Below { .. } => is_visible && is_plain(w),
+        Act::Below { .. } => is_visible && is_whole(w) && !is_topmost(w),
         Act::Show { .. } => is_visible && is_app(w),
         Act::Place { .. } | Act::PutBack { .. } => is_app(w),
     };
@@ -184,20 +190,20 @@ fn allowed(act: Act) -> Option<Act> {
 fn is_app(w: WindowId) -> bool {
     let h = w as _;
     unsafe {
-        is_plain(w)
+        is_whole(w)
             && GetWindow(h, GW_OWNER).is_null()
             && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
     }
 }
 
-/// Not a part of a window, and not one that stays on top: what is put next to that stays on top too.
-fn is_plain(w: WindowId) -> bool {
+/// Not a part of a window.
+fn is_whole(w: WindowId) -> bool {
     let h = w as _;
-    unsafe {
-        IsWindow(h) != 0
-            && GetAncestor(h, GA_ROOT) == h
-            && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
-    }
+    unsafe { IsWindow(h) != 0 && GetAncestor(h, GA_ROOT) == h }
+}
+
+fn is_topmost(w: WindowId) -> bool {
+    unsafe { GetWindowLongPtrW(w as _, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
 }
 
 // Coming and going
@@ -240,12 +246,14 @@ fn install(user: &str) -> Result<u32> {
 }
 
 fn remove() -> Result<u32> {
-    // The user said yes just now. fractalWM needs the helper once more, to put windows back.
-    wait_until_unused();
+    wait_for_fractalwm();
     let task = helper::task(&helper::user()?);
     stop(&task)?;
-    // It may be gone already.
+    // It may be gone already, and only then may this fail.
     let _ = helper::schtasks(&["/delete", "/f", "/tn", &task]);
+    if helper::schtasks(&["/query", "/tn", &task])? {
+        return Err(Error::other("Windows kept the task"));
+    }
     // Another user of this PC can have a task that needs the file.
     let is_task = |file: fs::DirEntry| file.file_name().to_string_lossy().starts_with(TASK);
     let is_needed = fs::read_dir(tasks_folder()?)?.flatten().any(is_task);
@@ -262,30 +270,15 @@ fn remove() -> Result<u32> {
     Ok(DONE)
 }
 
-fn wait_until_unused() {
-    let Ok(pipe) = fs::OpenOptions::new().read(true).open(helper::pipe()) else {
-        return;
-    };
-    for _ in 0..50 {
-        // This one, and the one that waits for the next client.
-        let mut count = 0;
-        let handle = pipe.as_raw_handle();
-        let (none, zero) = (null_mut(), 0);
-        let done = unsafe {
-            GetNamedPipeHandleStateW(
-                handle,
-                none,
-                &mut count,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                zero,
-            )
-        };
-        if done == 0 || count <= 2 {
-            return;
+/// The user said yes just now, and fractalWM needs the helper once more, to put windows back. The
+/// uninstaller comes here after fractalWM has ended, and then there is nothing to wait for.
+fn wait_for_fractalwm() {
+    unsafe {
+        let event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(LET_GO).as_ptr());
+        if !event.is_null() {
+            WaitForSingleObject(event, 5_000);
+            CloseHandle(event);
         }
-        sleep(Duration::from_millis(100));
     }
 }
 

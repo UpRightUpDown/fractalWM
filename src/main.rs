@@ -58,8 +58,8 @@ fn main() {
         // administrator rights, those programs could use us to reach files they must not.
         say(
             "fractalWM does not run as administrator, because other programs could then use it to \
-             get those rights.\n\nStart it the normal way. Windows that run as administrator stay \
-             floating.",
+             get those rights.\n\nStart it the normal way. To dock windows that run as \
+             administrator, choose Dock administrator windows in its menu.",
         );
         return;
     }
@@ -216,10 +216,7 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         WHEEL => events::push(Event::Wheel(wp != 0)),
         tray::MESSAGE => match lp as u32 {
             WM_LBUTTONUP => events::push(Event::Command(Command::Everything)),
-            WM_RBUTTONUP => events::push(Event::Menu),
-            NIN_BALLOONUSERCLICK if tray::is_about_update() => {
-                events::push(Event::Picked(Command::Update));
-            }
+            WM_RBUTTONUP | NIN_BALLOONUSERCLICK => events::push(Event::Menu),
             _ => {}
         },
         WM_COMMAND => {

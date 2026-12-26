@@ -1,4 +1,4 @@
-use fractalwm::release::{download, newer};
+use fractalwm::release::{newer, setup};
 
 const TAG: &str = "https://github.com/UpRightUpDown/fractalWM/releases/tag/";
 
@@ -34,7 +34,10 @@ fn only_a_newer_version_of_fractalwm_is_an_update() {
 }
 
 #[test]
-fn the_installer_is_where_the_release_puts_it() {
-    let path = "/UpRightUpDown/fractalWM/releases/download/v1.0.0/fractalWM-1.0.0-setup.exe";
-    assert_eq!(download("1.0.0"), path);
+fn the_installer_has_the_name_that_an_update_asks_for() {
+    let script = include_str!("../installer/fractalwm.iss");
+    let mut lines = script.lines();
+    let name = lines.find_map(|line| line.strip_prefix("OutputBaseFilename="));
+    let name = name.expect("the script names its file");
+    assert_eq!(format!("{name}.exe"), setup("{#Version}"));
 }

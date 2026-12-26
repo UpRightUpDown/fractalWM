@@ -87,7 +87,7 @@ Within 24 px of the edge of the screen, a window docks along that edge. The oute
 
 The tabs in the back lie below the backdrop, already at their size, so switching is instant. The row of tabs shows in a place of at least 240 by 160. In a smaller one, only the window in front shows, as a picture or an icon.
 
-A tab follows the pointer along its row, and the others make room. More than 24 px above or below the row, it comes out and the window is dragged as a picture. The cross asks the app to close the window, so the app can still ask about unsaved work.
+A tab follows the pointer along its row, and the others make room. More than 24 px above or below the row, it comes out and the window is dragged as a picture. The cross asks the app to close the window, so the app can still ask about unsaved work. The tab of an administrator window has no cross, because Windows does not let fractalWM ask that, and closing windows is more than the helper should be able to do.
 
 ## Administrator windows
 
@@ -97,7 +97,7 @@ fractalWM does everything itself first, and asks the helper only when Windows re
 
 - **It trusts nothing it is told.** Any program of the user can ask it something, so being asked by fractalWM would prove nothing. What keeps the user safe is how little it can do: move, resize, maximise, restore and restack.
 - **A request is seven numbers**, and one that makes no sense ends the conversation. It holds no text, file or command.
-- **It only touches whole windows of apps.** Their dialogs only go down in the stack, together with their window. Windows that stay on top are left alone, and it never puts a window on top of everything.
+- **It only touches whole windows of apps.** Their dialogs only go down in the stack, together with their window. It never puts a window on top of everything, and leaves the place in the stack of one that is there alone.
 - **It reads nothing**: no settings, no saved file and nothing from the folder of fractalWM.
 - **It takes every DLL from Windows' own folder**, and needs none that Windows may not have. Windows looks for a missing one in folders that any program of the user can change.
 - **Only this user, on this PC, can reach it**, and programs with fewer rights than normal, such as a page in a browser, can't.
@@ -106,13 +106,13 @@ fractalWM does everything itself first, and asks the helper only when Windows re
 
 One risk stays. The file that asks for permission is next to fractalWM, where a harmful program of the user could replace it first. Windows would show the same question, because the file is not signed. Such a program can ask that question itself at any time, so it gains little. A certificate would solve it.
 
-Turning it off, or removing fractalWM, asks for permission once more and takes the helper, its folder and its task away. fractalWM puts the administrator windows back after the user said yes, and the helper waits for that. A helper that doesn't answer for a second counts as gone. fractalWM starts it again, and then puts the windows where they belong. If fractalWM is killed, the second copy uses the helper to put administrator windows back.
+Turning it off, or removing fractalWM, asks for permission once more and takes the helper, its folder and its task away. fractalWM puts the administrator windows back after the user said yes, and then says that the helper can go. The helper waits for that, but not longer than 5 seconds. If Windows keeps the helper, the menu item stays on, so that choosing it again takes the helper away. A helper that doesn't answer for a second counts as gone. fractalWM starts it again, and then puts the windows where they belong. If fractalWM is killed, the second copy uses the helper to put administrator windows back. When the helper can't be started at the end, the places of those windows stay in the saved file. The second copy tries once more, and so does the next start.
 
 ## Updates
 
 One minute after the start and then once a day, fractalWM asks GitHub for the address of its newest release, which ends in the version. Nothing else is read from the answer. Only three plain numbers that are higher than its own count as a new version.
 
-The user hears about each version once. The menu shows it until it is installed, because a notice is easy to miss. A click downloads the installer from fractalWM's own page on GitHub, over a connection that Windows checks, and opens it. If the download fails or stops halfway, nothing is opened and a notice says so.
+The user hears about each version once. The menu shows it until it is installed, because a notice is easy to miss. A click on a notice opens the menu and does nothing else, because Windows does not say which notice was clicked. The menu item downloads the installer from fractalWM's own page on GitHub, over a connection that Windows checks, and opens it. If the download fails or stops halfway, nothing is opened and a notice says so.
 
 The installer is not signed, so whoever can publish a release on that page decides what runs. That is as it was when the user downloaded the file with a browser.
 

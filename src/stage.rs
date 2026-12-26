@@ -55,6 +55,8 @@ pub enum Mark<'a> {
         is_hovered: bool,
         /// The pointer is on its close button.
         is_closing: bool,
+        /// Windows does not let us close one that runs as administrator.
+        can_close: bool,
     },
 }
 
@@ -360,9 +362,10 @@ impl Stage {
                     is_front,
                     is_hovered,
                     is_closing,
+                    can_close,
                 } => {
                     let button = close_button(local(place), dpi);
-                    let button = button.filter(|_| *is_front || *is_hovered);
+                    let button = button.filter(|_| *can_close && (*is_front || *is_hovered));
                     let r = local(place).inset(3.0 * dpi);
                     if *is_front || *is_hovered {
                         let colour = if *is_front {

@@ -13,6 +13,7 @@ use std::time::Duration;
 use std::{env, fs, io};
 
 use fractalwm::acts::Act;
+use fractalwm::helper;
 use fractalwm::layout::{Rect, WindowId};
 use fractalwm::saved::{self, Board};
 use fractalwm::scene::float_place;
@@ -91,16 +92,15 @@ impl Place {
         }
     }
 
-    /// Put `w` back, unless its handle now belongs to another app's window.
-    pub fn apply(&self, w: WindowId) {
-        if win::process(w) != self.process {
-            return;
-        }
-        reach::act(Act::PutBack {
-            w,
-            maximised: self.maximised,
-            normal: self.normal,
-        });
+    /// Put `w` back, unless its handle now belongs to another app's window. False when that takes
+    /// the helper, and it is not there.
+    pub fn apply(&self, w: WindowId) -> bool {
+        win::process(w) != self.process
+            || reach::act(Act::PutBack {
+                w,
+                maximised: self.maximised,
+                normal: self.normal,
+            })
     }
 }
 
@@ -259,21 +259,32 @@ pub fn put_back(places: &Places, snapping: Snapping) {
     // Windows raises a window when it maximises it, so begin with the one at the bottom.
     let mut stack = win::stack();
     stack.retain(|w| places.contains_key(w));
-    // The safety copy has not needed the helper for administrator windows until now.
-    if stack.iter().any(|&w| win::is_locked(w)) {
-        let _ = reach::start();
-    }
-    let apply = || stack.iter().rev().for_each(|w| places[w].apply(*w));
+    let mut left = Vec::new();
+    let mut can_ask = true;
     // An app changes the size of a window that comes to a monitor with another scale. A window of
     // Windows Forms that is not maximised any more goes back to where it was before by itself.
-    // After that, both keep the size they get.
-    apply();
-    if !stack.is_empty() {
+    // After that, both keep the size they get. It takes more tries when the helper ends halfway.
+    for i in 0..4 {
+        // The safety copy has not needed the helper for administrator windows until now.
+        if can_ask && stack.iter().any(|&w| win::is_locked(w)) {
+            can_ask = reach::start().is_ok();
+        }
+        let from_the_bottom = stack.iter().rev().copied();
+        left = from_the_bottom.filter(|w| !places[w].apply(*w)).collect();
+        if stack.is_empty() || i > 0 && (left.is_empty() || !can_ask) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(200));
-        apply();
     }
     win::set_snapping(snapping);
-    let _ = patiently(100, || fs::remove_file(file()));
+    // Keep the places of the ones that the helper should have put back. The safety copy tries that
+    // again, and so does the next start.
+    if !left.is_empty() && helper::is_installed().unwrap_or(true) {
+        let places = left.iter().map(|w| (*w, places[w])).collect();
+        let _ = patiently(100, || save(&places, snapping));
+    } else {
+        let _ = patiently(100, || fs::remove_file(file()));
+    }
 }
 
 /// Start the copy that waits for this one to end.

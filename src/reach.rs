@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::mem::zeroed;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -13,12 +13,14 @@ use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
 use fractalwm::acts::Act;
-use fractalwm::helper::{self, DONE, EXE, OTHER_USER, VERSION};
+use fractalwm::helper::{self, DONE, EXE, LET_GO, OTHER_USER, VERSION};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND};
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetExitCodeProcess, INFINITE, SetEvent, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
@@ -36,6 +38,10 @@ static IS_THERE: AtomicBool = AtomicBool::new(false);
 static IS_BUSY: AtomicBool = AtomicBool::new(false);
 static IS_LEAVING: AtomicBool = AtomicBool::new(false);
 static WAS_LOST: AtomicBool = AtomicBool::new(false);
+/// The user wanted it gone, and Windows kept it.
+static IS_STUCK: AtomicBool = AtomicBool::new(false);
+/// Tells the one that takes the helper away that fractalWM no longer needs it.
+static HAS_LET_GO: Mutex<Option<OwnedHandle>> = Mutex::new(None);
 /// The main window, which hears about all this.
 static OWNER: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 /// How long the helper may take. It gives up on an app that hangs long before this.
@@ -57,28 +63,37 @@ pub fn is_there() -> bool {
     IS_THERE.load(Ordering::Relaxed)
 }
 
+/// Whether the user turned it on, as far as the menu goes. One that would not go is still on, so that
+/// the same item takes it away.
+pub fn is_on() -> bool {
+    is_there() || IS_STUCK.load(Ordering::Relaxed)
+}
+
 /// Whether something is under way, such as Windows asking the user for permission.
 pub fn is_busy() -> bool {
     IS_BUSY.load(Ordering::Relaxed)
 }
 
-/// Do something to a window, through the helper if that is needed.
-pub fn act(act: Act) {
-    if !act.run() && is_there() {
-        let mut pipe = PIPE.lock().unwrap_or_else(PoisonError::into_inner);
-        let done = pipe.as_mut().map(|pipe| ask(pipe, act));
-        if matches!(done, Some(Err(_))) {
-            *pipe = None;
-            IS_THERE.store(false, Ordering::Relaxed);
-            // It should not have ended, because the windows in the layout need it. The safety copy
-            // has no main window to tell, and is about to end.
-            let owner = OWNER.load(Ordering::Relaxed);
-            if !owner.is_null() {
-                WAS_LOST.store(true, Ordering::Relaxed);
-                start_soon(owner);
-            }
+/// Do something to a window, through the helper if that is needed. False when it takes the helper,
+/// and that is not there.
+pub fn act(act: Act) -> bool {
+    if act.run() {
+        return true;
+    }
+    let mut pipe = PIPE.lock().unwrap_or_else(PoisonError::into_inner);
+    let done = pipe.as_mut().map(|pipe| ask(pipe, act));
+    if matches!(done, Some(Err(_))) {
+        *pipe = None;
+        IS_THERE.store(false, Ordering::Relaxed);
+        // It should not have ended, because the windows in the layout need it. The safety copy has
+        // no main window to tell, and is about to end.
+        let owner = OWNER.load(Ordering::Relaxed);
+        if !owner.is_null() {
+            WAS_LOST.store(true, Ordering::Relaxed);
+            start_soon(owner);
         }
     }
+    matches!(done, Some(Ok(())))
 }
 
 /// Whether the helper came back after it was gone in the middle of something, once.
@@ -166,6 +181,14 @@ pub fn turn(owner: HWND, on: bool) {
         true => helper::user().map(|user| format!("--install {user}")),
         false => Ok("--remove".into()),
     };
+    if !on {
+        // SAFETY: the handle is new and nothing else has it.
+        let event = unsafe {
+            let event = CreateEventW(null(), 1, 0, wide(LET_GO).as_ptr());
+            (!event.is_null()).then(|| OwnedHandle::from_raw_handle(event))
+        };
+        *HAS_LET_GO.lock().unwrap_or_else(PoisonError::into_inner) = event;
+    }
     in_the_background(owner, move || {
         // It may still be there, while fractalWM no longer uses it.
         let said_yes = || {
@@ -175,14 +198,23 @@ pub fn turn(owner: HWND, on: bool) {
             }
         };
         let done = with.and_then(|with| run_as_administrator(above as HWND, &with, said_yes));
+        *HAS_LET_GO.lock().unwrap_or_else(PoisonError::into_inner) = None;
         match (done, on) {
-            (Ok(DONE), true) => start().err().map(|_| Trouble::Failed),
-            (Ok(OTHER_USER), _) => Some(Trouble::OtherUser),
             // The user said no, so everything stays as it was.
             (Err(e), _) if e.raw_os_error() == Some(ERROR_CANCELLED as i32) => None,
+            (Ok(DONE), _) => {
+                IS_STUCK.store(false, Ordering::Relaxed);
+                // This does nothing when it was taken away.
+                start().err().map(|_| Trouble::Failed)
+            }
+            (Ok(OTHER_USER), _) => Some(Trouble::OtherUser),
             (_, true) => Some(Trouble::Failed),
-            (Ok(DONE), false) => None,
-            (_, false) => Some(Trouble::Stays),
+            (_, false) => {
+                IS_STUCK.store(true, Ordering::Relaxed);
+                // It may still work.
+                let _ = start();
+                Some(Trouble::Stays)
+            }
         }
     });
 }
@@ -192,10 +224,14 @@ pub fn is_leaving() -> bool {
     IS_LEAVING.swap(false, Ordering::Relaxed)
 }
 
-/// Stop using the helper.
+/// Stop using the helper, so that it can go.
 pub fn leave() {
     *PIPE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     IS_THERE.store(false, Ordering::Relaxed);
+    let event = HAS_LET_GO.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(event) = event.as_ref() {
+        unsafe { SetEvent(event.as_raw_handle()) };
+    }
 }
 
 /// Run the copy of the helper that came with this program, and return how it ended.
