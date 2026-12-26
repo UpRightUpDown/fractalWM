@@ -275,11 +275,15 @@ pub fn put_back(places: &Places, snapping: Snapping) {
     let mut stack = win::stack();
     stack.retain(|w| places.contains_key(w));
     let apply = || stack.iter().rev().for_each(|w| places[w].apply(*w));
-    apply();
-    // An app changes the size of a window that comes to a monitor with another scale. Once it has
-    // arrived, it keeps the size it gets.
+    // An app changes the size of a window that comes to a monitor with another scale. A window of
+    // Windows Forms that is not maximised any more goes back to where it was before by itself.
+    // After that, both keep the size they get.
     let monitors = win::monitors();
-    if monitors.windows(2).any(|pair| pair[0].dpi != pair[1].dpi) {
+    let has_scales = monitors.windows(2).any(|pair| pair[0].dpi != pair[1].dpi);
+    let gets_small = |w: &WindowId| win::is_maximised(*w) && !places[w].maximised;
+    let is_twice = has_scales || stack.iter().any(gets_small);
+    apply();
+    if is_twice {
         std::thread::sleep(Duration::from_millis(200));
         apply();
     }

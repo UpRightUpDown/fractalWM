@@ -3,6 +3,7 @@
 //! pointer at the top left corner. That is why every drop here docks along the left edge.
 #![cfg(windows)]
 
+use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -172,12 +173,13 @@ fn open(desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
 }
 
 fn open_kind(class: &str, desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
+    let is_form = class == FORM;
     let class = wide(class);
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || unsafe {
         SetThreadDesktop(desktop as _);
         let info = WNDCLASSW {
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(if is_form { form } else { DefWindowProcW }),
             hInstance: GetModuleHandleW(null()),
             lpszClassName: class.as_ptr(),
             ..zeroed()
@@ -210,6 +212,27 @@ fn open_kind(class: &str, desktop: usize, windows: Vec<(String, Edges)>) -> Vec<
     let windows: Vec<Win> = receive.iter().collect();
     OPEN.lock().unwrap().extend(&windows);
     windows
+}
+
+/// A window like those of Windows Forms: when it is not maximised any more, it goes back to where
+/// it was before by itself, wherever it was told to go. It needs a thread of its own.
+const FORM: &str = "fractalWM.Form";
+
+unsafe extern "system" fn form(w: HWND, message: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    thread_local!(static WAS: Cell<([i32; 4], bool)> = const { Cell::new(([0; 4], false)) });
+    let done = unsafe { DefWindowProcW(w, message, a, b) };
+    if message == WM_WINDOWPOSCHANGED {
+        let (at, was_full) = WAS.get();
+        let is_full = unsafe { IsZoomed(w) } != 0;
+        let mut r: RECT = unsafe { zeroed() };
+        unsafe { GetWindowRect(w, &mut r) };
+        WAS.set((if is_full || was_full { at } else { edges(r) }, is_full));
+        if was_full && !is_full {
+            let ([l, t, r, b], flags) = (at, SWP_NOZORDER | SWP_NOACTIVATE);
+            unsafe { SetWindowPos(w, null_mut(), l, t, r - l, b - t, flags) };
+        }
+    }
+    done
 }
 
 /// Only one copy of fractalWM can run.
@@ -924,6 +947,22 @@ fn windows_come_back_in_the_state_they_were_in() {
     unsafe { ShowWindowAsync(b.h(), SW_RESTORE) };
     wait_until("it to be back where it was", || is_near(b.edges(), before));
     app.quit();
+    drop(app);
+
+    // One that has the screen gets the size it had before it was docked.
+    let c = open_kind(FORM, desktop, vec![("Form".into(), [260, 180, 980, 700])])[0];
+    let before = c.edges();
+    let app = App::start();
+    c.drag_to_the_left_edge();
+    wait_until("the form to dock", || c.edges()[0] - left < 30);
+    app.press(FOCUSED);
+    wait_until(
+        "the form to be maximised",
+        || unsafe { IsZoomed(c.h()) } != 0,
+    );
+    sleep(Duration::from_millis(500));
+    app.quit();
+    wait_until("the form to be back", || is_near(c.edges(), before));
 }
 
 #[test]
