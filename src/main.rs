@@ -99,6 +99,11 @@ fn main() {
     let mut manager = Manager::new(owner);
     if let Some(text) = keys::register(owner) {
         manager.tray().notice("Some shortcuts will not work", &text);
+    } else if manager.is_new() {
+        // Nothing else on the screen says so.
+        let text = "Drag a window to an edge of the screen to dock it. Right-click the icon by the \
+                    clock for the menu.";
+        manager.tray().notice("fractalWM is running", text);
     }
     std::thread::spawn(watch_wheel);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };

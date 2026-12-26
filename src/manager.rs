@@ -103,6 +103,11 @@ impl Manager {
         manager
     }
 
+    /// Whether the user has no layout yet.
+    pub fn is_new(&self) -> bool {
+        self.others.is_empty() && !self.screens.iter().any(Screen::is_active)
+    }
+
     pub fn tray(&self) -> &Tray {
         &self.shared.tray
     }
