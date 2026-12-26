@@ -322,6 +322,21 @@ impl Layout {
         }
     }
 
+    /// Give a tab another place in its row. `to` counts the tabs that show.
+    pub fn move_tab(&mut self, window: WindowId, to: usize) {
+        let leaf = self.node_of(window);
+        if let Some(Kind::Stack { tabs, front }) = leaf.and_then(|id| self.kind_mut(id))
+            && let Some(from) = tabs.iter().position(|t| t.window == window)
+        {
+            let shown = tabs[*front].window;
+            let tab = tabs.remove(from);
+            let mut row = (0..tabs.len()).filter(|&i| !tabs[i].hidden);
+            let at = row.nth(to).unwrap_or(tabs.len());
+            tabs.insert(at, tab);
+            *front = tabs.iter().position(|t| t.window == shown).unwrap_or(0);
+        }
+    }
+
     /// Put another window in the place of `old`.
     pub fn replace(&mut self, old: WindowId, new: Tab) {
         if let Some(tab) = self.tab_mut(old) {

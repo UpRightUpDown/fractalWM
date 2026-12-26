@@ -1,4 +1,4 @@
-"""Draws icon.ico. Needs Pillow. Run it again only when the drawing changes."""
+"""Draws icon.ico, and icon.png for the installer. Needs Pillow. Run it again only when the drawing changes."""
 
 from pathlib import Path
 
@@ -22,3 +22,4 @@ images[-1].save(
     sizes=[(n, n) for n in sizes],
     append_images=images[:-1],
 )
+images[-1].save(Path(__file__).with_name("icon.png"))

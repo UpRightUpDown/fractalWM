@@ -62,6 +62,18 @@ impl Camera {
         }
     }
 
+    /// Go from a window on its own back to the last wider view it was seen in, or else to the space
+    /// around it.
+    pub fn leave(&mut self, layout: &Layout) {
+        let path = layout.path(self.at);
+        let is_wider = |id: &NodeId| path.contains(id) && looks_different(layout, *id, self.at);
+        match self.back.iter().rposition(is_wider) {
+            Some(i) if i + 1 == self.back.len() => self.back(layout),
+            Some(i) => self.go(self.back[i]),
+            None => self.step_out(layout),
+        }
+    }
+
     /// Give a place a name. A name that is taken moves there.
     pub fn save_view(&mut self, name: &str, node: NodeId) {
         match self.views.iter_mut().find(|v| v.name == name) {

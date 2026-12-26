@@ -81,7 +81,7 @@ fn shapes_and_pictures_that_leave_the_canvas_are_cut_off() {
 
 #[test]
 fn an_icon_colour_ignores_the_clear_parts() {
-    assert_eq!(icon_colour(&[0, 0, 0xffc80000]), 0x6e0000);
+    assert_eq!(icon_colour(&[0, 0, 0xffc80000]), 0x5a0000);
     assert_eq!(
         icon_colour(&[0; 4]),
         0x4a5560,

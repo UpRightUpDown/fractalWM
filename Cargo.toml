@@ -1,6 +1,6 @@
 [package]
 name = "fractalwm"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "A window manager for Windows where spaces hold spaces and you zoom between them"
 publish = false

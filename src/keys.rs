@@ -16,63 +16,63 @@ const KEYS: [(u32, u16, Command, &str); 12] = [
         CTRL_ALT,
         VK_SPACE,
         Command::Everything,
-        "Ctrl+Alt+Space: show everything, or go back",
+        "Ctrl+Alt+Space: Show everything, or go back",
     ),
     (
         CTRL_ALT,
         VK_UP,
         Command::Out,
-        "Ctrl+Alt+Up: step out a level",
+        "Ctrl+Alt+Up: Step out a level",
     ),
     (
         CTRL_ALT,
         VK_DOWN,
         Command::In,
-        "Ctrl+Alt+Down: step in a level",
+        "Ctrl+Alt+Down: Step in a level",
     ),
     (
         CTRL_ALT,
         VK_LEFT,
         Command::Sideways(Side::Left),
-        "Ctrl+Alt+Left: go to the left",
+        "Ctrl+Alt+Left: Go to the left",
     ),
     (
         CTRL_ALT,
         VK_RIGHT,
         Command::Sideways(Side::Right),
-        "Ctrl+Alt+Right: go to the right",
+        "Ctrl+Alt+Right: Go to the right",
     ),
     (
         CTRL_ALT | MOD_SHIFT,
         VK_UP,
         Command::Sideways(Side::Top),
-        "Ctrl+Alt+Shift+Up: go up",
+        "Ctrl+Alt+Shift+Up: Go up",
     ),
     (
         CTRL_ALT | MOD_SHIFT,
         VK_DOWN,
         Command::Sideways(Side::Bottom),
-        "Ctrl+Alt+Shift+Down: go down",
+        "Ctrl+Alt+Shift+Down: Go down",
     ),
-    (CTRL_ALT, VK_OEM_4, Command::Back, "Ctrl+Alt+[: back"),
-    (CTRL_ALT, VK_OEM_6, Command::Forward, "Ctrl+Alt+]: forward"),
+    (CTRL_ALT, VK_OEM_4, Command::Back, "Ctrl+Alt+[: Back"),
+    (CTRL_ALT, VK_OEM_6, Command::Forward, "Ctrl+Alt+]: Forward"),
     (
         CTRL_ALT,
         VK_RETURN,
         Command::Focused,
-        "Ctrl+Alt+Enter: this window on its own, or go back",
+        "Ctrl+Alt+Enter: This window on its own, or go back",
     ),
     (
         CTRL_ALT,
         VK_NEXT,
         Command::Tab(true),
-        "Ctrl+Alt+Page Down: next tab",
+        "Ctrl+Alt+Page Down: Next tab",
     ),
     (
         CTRL_ALT,
         VK_PRIOR,
         Command::Tab(false),
-        "Ctrl+Alt+Page Up: previous tab",
+        "Ctrl+Alt+Page Up: Previous tab",
     ),
 ];
 
@@ -89,8 +89,8 @@ fn has(working: &AtomicU32, i: usize) -> bool {
     working.load(Ordering::Relaxed) & (1 << i) != 0
 }
 
-/// What the shortcuts that work do, a line for each.
-pub fn list() -> String {
+/// The shortcuts that work, and what each one does.
+pub fn list() -> Vec<(String, String)> {
     let mut all: Vec<_> = working().map(|(_, text)| text.to_string()).collect();
     let digits = (0..DIGITS).filter(|&i| has(&VIEW_KEYS, i));
     let digits: Vec<_> = digits.map(|i| (i + 1).to_string()).collect();
@@ -99,9 +99,13 @@ pub fn list() -> String {
         _ => digits.join(", "),
     };
     if !digits.is_empty() {
-        all.push(format!("Ctrl+Alt+{digits}: go to a saved view"));
+        all.push(format!("Ctrl+Alt+{digits}: Go to a saved view"));
     }
-    all.join("\n")
+    let split = |text: String| {
+        let (keys, what) = text.split_once(": ")?;
+        Some((keys.to_string(), what.to_string()))
+    };
+    all.into_iter().filter_map(split).collect()
 }
 
 fn working() -> impl Iterator<Item = (Command, &'static str)> {

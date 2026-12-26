@@ -105,7 +105,7 @@ fn blend(under: u32, over: u32) -> u32 {
 }
 
 /// The colour that stands for an icon: the average of what it shows, kept dark enough for the
-/// icon to stand out on it.
+/// icon and white words to stand out on it.
 pub fn icon_colour(pixels: &[u32]) -> u32 {
     let (mut sum, mut weight) = ([0u64; 3], 0u64);
     for p in pixels {
@@ -117,6 +117,6 @@ pub fn icon_colour(pixels: &[u32]) -> u32 {
     if weight == 0 {
         return 0x4a5560;
     }
-    let [r, g, b] = sum.map(|s| (s * 255 / weight).min(255) as u32 * 55 / 100);
+    let [r, g, b] = sum.map(|s| (s * 255 / weight).min(255) as u32 * 45 / 100);
     r << 16 | g << 8 | b
 }

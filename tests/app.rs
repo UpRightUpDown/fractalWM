@@ -3,6 +3,7 @@
 //! pointer at the top left corner. That is why every drop here docks along the left edge.
 #![cfg(windows)]
 
+use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -168,12 +169,17 @@ fn open_windows(desktop: usize, places: Vec<Edges>) -> Vec<Win> {
 }
 
 fn open(desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
+    open_kind("fractalWM.Test", desktop, windows)
+}
+
+fn open_kind(class: &str, desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
+    let is_form = class == FORM;
+    let class = wide(class);
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || unsafe {
         SetThreadDesktop(desktop as _);
-        let class = wide("fractalWM.Test");
         let info = WNDCLASSW {
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(if is_form { form } else { DefWindowProcW }),
             hInstance: GetModuleHandleW(null()),
             lpszClassName: class.as_ptr(),
             ..zeroed()
@@ -206,6 +212,27 @@ fn open(desktop: usize, windows: Vec<(String, Edges)>) -> Vec<Win> {
     let windows: Vec<Win> = receive.iter().collect();
     OPEN.lock().unwrap().extend(&windows);
     windows
+}
+
+/// A window like those of Windows Forms: when it is not maximised any more, it goes back to where
+/// it was before by itself, wherever it was told to go. It needs a thread of its own.
+const FORM: &str = "fractalWM.Form";
+
+unsafe extern "system" fn form(w: HWND, message: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    thread_local!(static WAS: Cell<([i32; 4], bool)> = const { Cell::new(([0; 4], false)) });
+    let done = unsafe { DefWindowProcW(w, message, a, b) };
+    if message == WM_WINDOWPOSCHANGED {
+        let (at, was_full) = WAS.get();
+        let is_full = unsafe { IsZoomed(w) } != 0;
+        let mut r: RECT = unsafe { zeroed() };
+        unsafe { GetWindowRect(w, &mut r) };
+        WAS.set((if is_full || was_full { at } else { edges(r) }, is_full));
+        if was_full && !is_full {
+            let ([l, t, r, b], flags) = (at, SWP_NOZORDER | SWP_NOACTIVATE);
+            unsafe { SetWindowPos(w, null_mut(), l, t, r - l, b - t, flags) };
+        }
+    }
+    done
 }
 
 /// Only one copy of fractalWM can run.
@@ -394,6 +421,10 @@ fn windows_docks() -> [bool; 2] {
     })
 }
 
+fn is_maximised(w: Win) -> bool {
+    unsafe { IsZoomed(w.h()) != 0 }
+}
+
 fn is_near(a: Edges, b: Edges) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 3)
 }
@@ -466,18 +497,20 @@ fn docks_zooms_and_puts_everything_back() {
         (a.edges()[0] - left - width / 3).abs() < 30
     });
 
-    // On its own, the window in use fills the screen and the others are covered.
+    // On its own, the window in use is maximised and the others are covered.
+    let fills = |w: Win| is_maximised(w) && is_near(w.edges(), [left, top, right, bottom]);
+    let column = b.edges();
+    let in_columns = || {
+        let is_small = [a, b, c].iter().all(|&w| !is_maximised(w));
+        is_small && is_near(b.edges(), column) && a.is_above(backdrop())
+    };
     app.press(FOCUSED);
-    wait_until("one window to fill the screen", || {
-        is_near(b.edges(), [left, top, right, bottom])
-    });
+    wait_until("one window to fill the screen", || fills(b));
     wait_until("the rest to be covered", || {
         b.is_above(backdrop()) && backdrop().is_above(a) && backdrop().is_above(c)
     });
     app.press(EVERYTHING);
-    wait_until("everything to be back in view", || {
-        b.edges()[2] - left < width / 2 && a.is_above(backdrop())
-    });
+    wait_until("everything to be back in view", in_columns);
 
     // A minimised window gives its space away, and gets it back.
     unsafe { ShowWindowAsync(b.h(), SW_MINIMIZE) };
@@ -489,10 +522,41 @@ fn docks_zooms_and_puts_everything_back() {
         a.edges()[0] - left > 60 && b.edges()[0] - left < 30
     });
 
-    // Maximising a docked window shows it on its own.
-    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
-    wait_until("the maximised window to be on its own", || {
-        is_near(a.edges(), [left, top, right, bottom]) && unsafe { IsZoomed(a.h()) == 0 }
+    // Maximising a docked window shows it on its own, and it stays maximised. Making it small again
+    // goes back, whichever way it got there.
+    let set = |w: Win, how| unsafe { ShowWindowAsync(w.h(), how) };
+    for with_the_keys in [false, true] {
+        wait_until("the columns", in_columns);
+        sleep(Duration::from_millis(500));
+        a.tell(EVENT_SYSTEM_FOREGROUND);
+        if with_the_keys {
+            app.press(FOCUSED);
+        } else {
+            set(a, SW_MAXIMIZE);
+        }
+        wait_until("the maximised window to be on its own", || {
+            fills(a) && backdrop().is_above(b)
+        });
+        sleep(Duration::from_millis(700));
+        assert!(fills(a), "it stays maximised");
+        set(a, SW_RESTORE);
+    }
+    wait_until("the columns after that", in_columns);
+    // It keeps that when it was minimised in between.
+    sleep(Duration::from_millis(500));
+    set(a, SW_MAXIMIZE);
+    wait_until("it to be maximised again", || {
+        fills(a) && backdrop().is_above(b)
+    });
+    sleep(Duration::from_millis(500));
+    set(a, SW_MINIMIZE);
+    wait_until("the others without it", || {
+        b.is_above(backdrop()) && !is_maximised(b)
+    });
+    sleep(Duration::from_millis(500));
+    set(a, SW_RESTORE);
+    wait_until("it to be maximised as it was", || {
+        fills(a) && backdrop().is_above(b)
     });
 
     // The user can change this meanwhile, and that has to last.
@@ -645,17 +709,19 @@ fn layouts_come_back() {
     let screen =
         [SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN].map(|what| unsafe { GetSystemMetrics(what) });
     let x = screen[0] + screen[1] + 4 * (right - left);
-    let lost = open(desktop, vec![("Lost".into(), [x, 220, x + 650, 700])])[0];
+    let lost = vec![("Lost".into(), [x, 220, x + 650, 700])];
+    let lost = open_kind("fractalWM.Other", desktop, lost)[0];
     wait_until("it to be brought back", || {
         let [l, _, r, _] = lost.edges();
         l > left && r < right
     });
     let place = [350, 220, 1000, 700];
-    let other = open(desktop, vec![("Another".into(), place)])[0];
+    let other = open_kind("fractalWM.Other", desktop, vec![("Window 1".into(), place)])[0];
     let floats = other.edges();
-    sleep(Duration::from_millis(1200));
+    // By then a window with another title would have it.
+    sleep(Duration::from_millis(4500));
     assert!(is_near(other.edges(), floats) && is_first(a));
-    // Two that look like it, and one of them was put where it is by the user. Neither is certain.
+    // Two that look like it. The user moves both, so both stay where they are.
     let twins = std::cell::OnceCell::new();
     app.hold_up(|| {
         let _ = twins.set(open(desktop, vec![("Window 1".into(), place); 2]));
@@ -668,16 +734,50 @@ fn layouts_come_back() {
         EVENT_OBJECT_NAMECHANGE,
     ];
     for event in events {
-        twins[0].tell(event);
+        twins.iter().for_each(|w| w.tell(event));
     }
-    sleep(Duration::from_millis(1200));
+    sleep(Duration::from_millis(4500));
     assert!(is_first(a) && twins.iter().all(|w| is_near(w.edges(), floats)));
     for w in twins {
         unsafe { PostMessageW(w.h(), WM_CLOSE, 0, 0) };
     }
     sleep(Duration::from_millis(500));
+    // One opens with another title, and one more a moment later with the old one. That one is
+    // certain, and the first one floats.
+    let changed = open(desktop, vec![("Untitled".into(), place)])[0];
+    sleep(Duration::from_millis(500));
     let b = open(desktop, vec![("Window 1".into(), place)])[0];
     wait_until("the second to be back", || is_first(b) && is_second(a));
+    sleep(Duration::from_millis(4500));
+    assert!(is_near(changed.edges(), floats) && is_first(b));
+    unsafe { PostMessageW(changed.h(), WM_CLOSE, 0, 0) };
+    // On its own it gets the place.
+    app.quit();
+    unsafe { PostMessageW(b.h(), WM_CLOSE, 0, 0) };
+    let app = app.start_again();
+    wait_until("the one that is left once more", || is_first(a));
+    // Its app opens with another window first, which gets the place, and leaves it behind.
+    let first = open(desktop, vec![("Sign in".into(), place)])[0];
+    wait_until("the first one to have the place", || {
+        is_first(first) && is_second(a)
+    });
+    unsafe { PostMessageW(first.h(), WM_CLOSE, 0, 0) };
+    wait_until("the one that is left, after the first", || is_first(a));
+    let second = open(desktop, vec![("Welcome".into(), place)])[0];
+    wait_until("the second one to have the place", || {
+        is_first(second) && is_second(a)
+    });
+    // This time the real one is open already when the other closes.
+    let b = open(desktop, vec![("Untitled".into(), place)])[0];
+    sleep(Duration::from_millis(500));
+    assert!(is_near(b.edges(), floats) && is_first(second));
+    unsafe { PostMessageW(second.h(), WM_CLOSE, 0, 0) };
+    wait_until("it to have the place with another title", || {
+        is_first(b) && is_second(a)
+    });
+    let title = wide("Window 1");
+    unsafe { SendMessageW(b.h(), WM_SETTEXT, 0, title.as_ptr() as isize) };
+    sleep(Duration::from_millis(500));
 
     // One that has its own place does not stand in the way of another that looks like it.
     let twin = || open(desktop, vec![("Window 0".into(), place)])[0];
@@ -768,8 +868,18 @@ fn windows_come_back_in_the_state_they_were_in() {
     a.tell(EVENT_SYSTEM_MOVESIZEEND);
     wait_until("it to be maximised after Esc", is_maximised);
     assert!(is_near(normal(a), small), "{:?}", normal(a));
-    // Windows can be so late with that size that the window was maximised again before it.
     sleep(Duration::from_millis(500));
+    // Then the user makes it small, and it stays so.
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("it to get small after Esc", || !is_maximised());
+    sleep(Duration::from_millis(500));
+    app.quit();
+    sleep(Duration::from_millis(300));
+    assert!(!is_maximised() && is_near(a.edges(), small_edges));
+    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+    wait_until("it to be maximised for the next one", is_maximised);
+    let app = app.start_again();
+    // Windows can be so late with that size that the window was maximised again before it.
     let size_back = || unsafe {
         SetWindowPos(a.h(), null_mut(), x, y, right - x, bottom - y, flags);
     };
@@ -793,15 +903,17 @@ fn windows_come_back_in_the_state_they_were_in() {
         normal(a)
     );
     dock();
-    // On its own it is as large as a maximised window, which must not pass for one.
+    // On its own it is maximised as well, which must not pass for how the user had it.
     app.press(FOCUSED);
     wait_until("it to fill the screen", || {
         a.edges()[2] - left > full[2] - full[0] - 60
     });
     sleep(Duration::from_millis(500));
     app.pick(FLOAT_ALL);
-    wait_until("it to be maximised after floating", is_maximised);
-    assert!(is_near(normal(a), small), "{:?}", normal(a));
+    // It is maximised all the time, but only now with the size that it had.
+    wait_until("it to be maximised after floating", || {
+        is_maximised() && is_near(normal(a), small)
+    });
     sleep(Duration::from_millis(500));
     // fractalWM can be late, and then the window is small already when it hears of the drag, or
     // even of a change before that.
@@ -843,6 +955,22 @@ fn windows_come_back_in_the_state_they_were_in() {
     unsafe { ShowWindowAsync(b.h(), SW_RESTORE) };
     wait_until("it to be back where it was", || is_near(b.edges(), before));
     app.quit();
+    drop(app);
+
+    // One that has the screen gets the size it had before it was docked.
+    let c = open_kind(FORM, desktop, vec![("Form".into(), [260, 180, 980, 700])])[0];
+    let before = c.edges();
+    let app = App::start();
+    c.drag_to_the_left_edge();
+    wait_until("the form to dock", || c.edges()[0] - left < 30);
+    app.press(FOCUSED);
+    wait_until(
+        "the form to be maximised",
+        || unsafe { IsZoomed(c.h()) } != 0,
+    );
+    sleep(Duration::from_millis(500));
+    app.quit();
+    wait_until("the form to be back", || is_near(c.edges(), before));
 }
 
 #[test]
@@ -902,6 +1030,24 @@ fn windows_share_a_place_as_tabs() {
         a.edges()[2] == right && a.edges()[1] - top > 30
     });
     sleep(Duration::from_millis(500));
+    // Maximising a tab covers the row, and the next tab gets that too. After that the row is back.
+    let fills = |w: Win| is_maximised(w) && is_near(w.edges(), [left, top, right, bottom]);
+    unsafe { ShowWindowAsync(a.h(), SW_MAXIMIZE) };
+    wait_until("the first tab to be maximised", || fills(a));
+    sleep(Duration::from_millis(500));
+    app.press(NEXT_TAB);
+    wait_until("the second tab to be maximised", || {
+        fills(b) && !is_maximised(a)
+    });
+    sleep(Duration::from_millis(500));
+    app.press(NEXT_TAB);
+    wait_until("the first one again", || fills(a) && !is_maximised(b));
+    sleep(Duration::from_millis(500));
+    unsafe { ShowWindowAsync(a.h(), SW_RESTORE) };
+    wait_until("the row to be back", || {
+        !is_maximised(a) && a.edges()[2] == right && a.edges()[1] - top > 30
+    });
+    sleep(Duration::from_millis(500));
     app.press(NEXT_TAB);
     wait_until("the second tab there", || shows_alone(b, a));
     // The pointer is in the top left corner, which is on the first tab.
@@ -921,6 +1067,26 @@ fn windows_share_a_place_as_tabs() {
     wait_until("both to be back", || {
         is_near(a.edges(), before[0]) && is_near(b.edges(), before[1])
     });
+
+    // The middle button closes the tab under the pointer.
+    let app = app.start_again();
+    wait_until("the tabs once more", || shows(a, b));
+    sleep(Duration::from_millis(500));
+    a.tell(EVENT_SYSTEM_FOREGROUND);
+    app.press(FOCUSED);
+    wait_until("the tabs to fill the screen once more", || {
+        a.edges()[2] == right
+    });
+    sleep(Duration::from_millis(500));
+    for message in [WM_MBUTTONDOWN, WM_MBUTTONUP] {
+        unsafe { PostMessageW(backdrop().h(), message, 0, 0) };
+    }
+    wait_until("the first tab to close", || unsafe { IsWindow(a.h()) } == 0);
+    wait_until("the other to have the screen", || {
+        is_maximised(b) && is_near(b.edges(), [left, top, right, bottom])
+    });
+    app.quit();
+    wait_until("the other to be back", || is_near(b.edges(), before[1]));
 }
 
 fn shows_alone(front: Win, back: Win) -> bool {

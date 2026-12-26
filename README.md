@@ -8,15 +8,15 @@ The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. frac
 
 You need Windows 11.
 
-1. Download `fractalWM-1.0.0-setup.exe` from the [latest release](https://github.com/UpRightUpDown/fractalWM/releases/latest).
-2. Run it. It installs for you only, so it does not ask for an administrator.
+1. Download `fractalWM-1.1.0-setup.exe` from the [latest release](https://github.com/UpRightUpDown/fractalWM/releases/latest).
+2. Open it. It asks nothing: it installs fractalWM for you only, and starts it.
 3. Windows may say that it protected your PC, because the file is not signed: that needs a certificate that costs money every year. Click **More info**, then **Run anyway**.
 
-To update, run the setup file of the new version. It quits fractalWM first, which puts your windows back. To remove it, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
+To update, open the setup file of the new version. It quits the old one, which puts your windows back, and starts the new one. To remove it, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
 
 ## Run it
 
-Open fractalWM from the Start menu. The first time, nothing moves when it starts. After that, the layout you had comes back. An icon appears by the clock. Right-click it for the menu, which also lists the shortcuts.
+The installer starts it. Later on, open fractalWM from the Start menu. The first time, no window moves, and a notice says how to begin. After that, the layout you had comes back. An icon appears by the clock. Right-click it for the menu, which also has a list of the shortcuts.
 
 ## Use it
 
@@ -26,16 +26,19 @@ Open fractalWM from the Start menu. The first time, nothing moves when it starts
 | Nest a window | Drag it to an edge of a docked window that runs the other way |
 | Let windows share a place, as tabs | Drag a window to the middle of a docked one |
 | Show another tab | Click it, or Ctrl+Alt+Page Down or Page Up |
-| Take a window out of the tabs | Drag its tab away, or drag the window |
+| Give the tabs another order | Drag a tab along its row |
+| Close a window from its tab | The cross on the tab, or a click with the middle button |
+| Take a window out of the tabs | Drag its tab out of the row, or drag the window |
 | Float a window again | Drag it onto the Desktop, the space where windows float |
 | Move a window that is a picture | Drag the picture. It docks the same way |
-| Call off a drag, of a window, a picture or a gap | Press Esc |
+| Call off a drag, of a window, a picture, a tab or a gap | Press Esc |
 | See everything, or go back | Ctrl+Alt+Space, or click the icon by the clock |
 | Go to a window | Click its picture |
+| See the name of a picture or a tab | Keep the pointer on it |
 | Step out or in one level | Ctrl+Alt+Up or Down, or Alt and scroll |
 | Go sideways | Ctrl+Alt+Left or Right. Add Shift to Up or Down to go up or down |
 | Go back or forward | Ctrl+Alt+[ or ] |
-| Show one window on its own, or go back | Ctrl+Alt+Enter, or maximise it |
+| Give one window the whole screen, or go back | Maximise and restore it as always, or Ctrl+Alt+Enter |
 | Give what you see a name, to come back to it | Saved views, then Save this view, in the menu of the icon by the clock |
 | Go to a saved view | Ctrl+Alt+1 to 9 for the first nine, or the menu |
 | Resize two neighbours | Drag the gap between them |
@@ -45,7 +48,7 @@ Every monitor has its own layout, and so does every virtual desktop. A window th
 
 Quit from the menu, and every window goes back to where it was. The same happens if fractalWM is killed, because a second copy of it waits for that.
 
-The layout comes back when you start fractalWM again, also after a restart of the PC. A window that is still open, or opens again, gets its place back if fractalWM is sure which one it was: the same program, with the same title, and no other floating window or empty place like it. Any other window floats. A window has to open while fractalWM runs, or be open when it starts, and it gets its place in the first 30 seconds only, so a window you are already using is never pulled away. A place that nobody comes back to is forgotten after 30 days.
+The layout comes back when you start fractalWM again, also after a restart of the PC. A window that is still open, or opens again, gets its place back. For 10 minutes after the start, a window with another title than before can have a place of its own program too. The one with the most similar title goes first, and windows that look the same fill the places in order. After that, fractalWM has to be sure which one it was: the same program with the same title, and no other floating window or empty place like it. Any other window floats. A window gets its place in the first 30 seconds after it opened, so one that you are already using is never pulled away. A place that nobody comes back to is forgotten after 30 days.
 
 A saved view follows its window or space when that moves in the layout, and is gone when its last window closes or floats. Views come back with the layout.
 

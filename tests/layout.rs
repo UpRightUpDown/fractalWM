@@ -193,3 +193,26 @@ fn windows_can_share_a_place_as_tabs() {
     l.undock(A);
     assert_eq!(l.root(), l.desktop());
 }
+
+#[test]
+fn a_tab_can_get_another_place_in_its_row() {
+    let mut l = Layout::new();
+    l.dock(A, l.desktop(), Side::Left);
+    let a = node(&l, A);
+    l.add_tab(B, a);
+    l.add_tab(C, a);
+    l.add_tab(4, a);
+    l.bring(B);
+    l.move_tab(A, 2);
+    assert_eq!(l.tabs(a), vec![B, C, A, 4]);
+    assert_eq!(l.window_of(a), Some(B), "the one in front stays in front");
+    l.move_tab(B, 9);
+    assert_eq!(l.tabs(a), vec![C, A, 4, B]);
+    assert_eq!(l.window_of(a), Some(B));
+    // A minimised one is not in the row, so it does not count.
+    l.set_hidden(C, true);
+    l.move_tab(B, 0);
+    assert_eq!(l.tabs(a), vec![B, A, 4]);
+    l.set_hidden(C, false);
+    assert_eq!(l.tabs(a).len(), 4);
+}

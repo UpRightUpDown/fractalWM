@@ -205,3 +205,31 @@ fn saved_views_follow_their_place_until_it_is_gone() {
     c.save_view("All", c.at());
     assert_eq!(nodes(&c), vec![a, a]);
 }
+
+#[test]
+fn leaving_a_window_on_its_own_goes_back_to_the_view_it_was_in() {
+    let l = nested();
+    let mut c = Camera::new(&l);
+    let (b, d) = (node(&l, B), node(&l, C));
+    let row = l.parent(b).unwrap();
+    // From the row to one window, and sideways to the other. Both were seen in the row.
+    c.go(row);
+    c.go(b);
+    c.sideways(&l, Side::Right);
+    assert_eq!(c.at(), d);
+    c.leave(&l);
+    assert_eq!(c.at(), row);
+    // Nothing the camera came from has it, so the space around it.
+    let mut c = Camera::new(&l);
+    c.widen(b);
+    c.leave(&l);
+    assert_eq!(c.at(), row);
+    // That space looks the same while the others in it are minimised.
+    let mut l = nested();
+    l.set_hidden(C, true);
+    let mut c = Camera::new(&l);
+    c.go(row);
+    c.go(b);
+    c.leave(&l);
+    assert_eq!(c.at(), l.root());
+}
