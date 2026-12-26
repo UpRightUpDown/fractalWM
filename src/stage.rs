@@ -303,7 +303,23 @@ impl Stage {
                     let line = LINE * dpi;
                     let (w, h) = (r.w - 2.0 * space, r.h - 4.0 * space - size);
                     let lines = (h / line).floor().min(3.0);
-                    // Many tiles are too small for words. Their name shows under the pointer.
+                    // A tile that is low has its name beside the icon.
+                    let (beside, room) = (r.w - 5.0 * space - size, r.h - 2.0 * space);
+                    let rows = (room / line).floor().min(3.0);
+                    if lines < 1.0 && rows >= 1.0 && beside >= 48.0 * dpi {
+                        let at = (r.x + 2.0 * space + size / 2.0, y);
+                        self.canvas.picture(&icon.pixels, icon.size, at);
+                        let (w, h) = (beside as i32, (rows * line).ceil() as i32);
+                        let how = DT_WORDBREAK | DT_EDITCONTROL;
+                        let cover = words(title, w, h, dpi, how, None);
+                        let last = cover.iter().rposition(|o| *o > 0).unwrap_or(0) / w as usize;
+                        // Whole lines, so that letters with a tail don't move the name.
+                        let used = (last as f64 / line).ceil() * line;
+                        let at = (r.x + 3.0 * space + size, y - used / 2.0);
+                        self.canvas.mask(&cover, w as usize, at, 0xffffff);
+                        continue;
+                    }
+                    // Some tiles are too small for words. Their name shows under the pointer.
                     if lines < 1.0 || w < 48.0 * dpi {
                         self.canvas.picture(&icon.pixels, icon.size, (x, y));
                         continue;
