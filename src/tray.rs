@@ -11,12 +11,13 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events::Command;
+use crate::update::{self, Next};
 use crate::win::wide;
-use crate::{keys, startup};
+use crate::{keys, reach, startup};
 
 pub const MESSAGE: u32 = WM_APP + 1;
 
-const MENU: [Option<(&str, Command)>; 10] = [
+const MENU: [Option<(&str, Command)>; 11] = [
     Some(("Show everything", Command::Everything)),
     Some(("This window on its own", Command::Focused)),
     Some(("Back", Command::Back)),
@@ -25,6 +26,7 @@ const MENU: [Option<(&str, Command)>; 10] = [
     Some(("Float all windows", Command::FloatAll)),
     Some(("Keyboard shortcuts", Command::Shortcuts)),
     Some(("Start when I sign in", Command::SignIn)),
+    Some(("Dock administrator windows", Command::Administrator)),
     None,
     Some(("Quit fractalWM", Command::Quit)),
 ];
@@ -34,6 +36,8 @@ const VIEWS_AT: usize = 4;
 const VIEW: usize = 1000;
 const FORGET: usize = 2000;
 const NAME: usize = 3000;
+/// To install the next version.
+const UPDATE: usize = 4000;
 
 /// A saved view in the menu.
 pub struct ViewItem {
@@ -69,6 +73,8 @@ impl Tray {
         self.owner
     }
 
+    /// A click on any notice opens the menu. Windows does not say which notice it was. One without
+    /// words takes the last one away.
     pub fn notice(&self, title: &str, text: &str) {
         let mut data = self.data(NIF_INFO);
         copy(title, &mut data.szInfoTitle);
@@ -105,24 +111,37 @@ fn copy(text: &str, into: &mut [u16]) {
     }
 }
 
-/// Show the menu at the pointer. Windows sends the choice to `owner` as `WM_COMMAND`. Without
-/// anything docked there is no view to save.
-pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
+/// Show the menu at the pointer, and return the choice. Without anything docked there is no view to
+/// save.
+pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) -> Option<Command> {
     unsafe {
         let menu = CreatePopupMenu();
+        let next = match update::next() {
+            Next::None => None,
+            Next::Found(version) => Some((format!("Update to {version}"), MF_STRING)),
+            Next::Coming(version) => Some((format!("Updating to {version}..."), MF_GRAYED)),
+        };
+        if let Some((text, state)) = next {
+            AppendMenuW(menu, state, UPDATE, wide(&text).as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
         for (i, item) in MENU.iter().enumerate() {
             if i == VIEWS_AT {
                 add_views(menu, views, is_active);
             }
             let tick = match item {
                 Some((_, Command::SignIn)) if startup::is_on() => MF_CHECKED,
+                Some((_, Command::Administrator)) if reach::is_on() => MF_CHECKED,
                 _ => MF_UNCHECKED,
             };
             match item {
                 Some((text, command)) => {
                     let key = keys::key_of(*command).map(|key| format!("\t{key}"));
                     let text = wide(&(text.to_string() + &key.unwrap_or_default()));
-                    AppendMenuW(menu, MF_STRING | tick, i + 1, text.as_ptr())
+                    // Windows is asking for permission.
+                    let waits = *command == Command::Administrator && reach::is_busy();
+                    let state = if waits { MF_GRAYED } else { MF_STRING };
+                    AppendMenuW(menu, state | tick, i + 1, text.as_ptr())
                 }
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, null()),
             };
@@ -131,9 +150,11 @@ pub fn menu(owner: HWND, views: &[ViewItem], is_active: bool) {
         GetCursorPos(&mut p);
         // Without this the menu stays open when the user clicks elsewhere.
         SetForegroundWindow(owner);
-        TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.x, p.y, 0, owner, null());
+        let how = TPM_RIGHTBUTTON | TPM_RETURNCMD;
+        let picked = TrackPopupMenu(menu, how, p.x, p.y, 0, owner, null());
         // This takes the menus inside it along.
         DestroyMenu(menu);
+        command(picked as usize)
     }
 }
 
@@ -170,6 +191,7 @@ unsafe fn add_views(menu: HMENU, views: &[ViewItem], is_active: bool) {
 /// What an item of the menu does.
 pub fn command(id: usize) -> Option<Command> {
     match id {
+        UPDATE => Some(Command::Update),
         NAME => Some(Command::NameView),
         FORGET..NAME => Some(Command::ForgetView(id - FORGET)),
         VIEW..FORGET => Some(Command::View(id - VIEW)),

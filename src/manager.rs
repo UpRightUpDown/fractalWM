@@ -11,12 +11,14 @@ use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ask;
-use crate::events::{Command, Event};
+use crate::events::{self, Command, Event};
 use crate::keys;
+use crate::reach::{self, Trouble};
 use crate::rescue;
 use crate::screen::{Came, Desk, Screen, Shared, is_forgotten, now_known, top_owner};
 use crate::startup;
 use crate::tray::{self, Tray, ViewItem};
+use crate::update;
 use crate::win::{self, Snapping};
 
 /// How long after it opened a window can still get its place in a saved layout. Later on, a title
@@ -337,9 +339,31 @@ impl Manager {
                     })
                     .collect();
                 self.menu_on = Some(s.name.clone());
-                tray::menu(self.tray().owner(), &views, s.is_active());
-                let i = self.active();
-                self.screens[i].focus_in_view();
+                // The last notice would cover the menu. Windows can also show it for so long that
+                // it is no longer true.
+                self.tray().notice("", "");
+                let picked = tray::menu(self.tray().owner(), &views, s.is_active());
+                if let Some(command) = picked {
+                    events::push(Event::Picked(command));
+                }
+                // Windows asks for permission in front only when the program that wants it is there.
+                if picked != Some(Command::Administrator) {
+                    let i = self.active();
+                    self.screens[i].focus_in_view();
+                }
+            }
+            Event::Helper => self.helper_changed(),
+            Event::Update => {
+                if let Some(version) = update::news() {
+                    let text = "Click here for the menu, which now starts with the update. Your \
+                                windows keep their places.";
+                    self.tray()
+                        .notice(&format!("fractalWM {version} is out"), text);
+                }
+                if update::has_failed() {
+                    let text = "Nothing changed. Try it again later from the menu.";
+                    self.tray().notice("fractalWM did not update", text);
+                }
             }
             Event::Named => {
                 let name = ask::answer().and_then(|name| saved::view_name(&name));
@@ -406,6 +430,8 @@ impl Manager {
                     self.tray().notice(title, &e.to_string());
                 }
             }
+            Command::Administrator => reach::turn(self.tray().owner(), !reach::is_on()),
+            Command::Update => update::install(self.tray().owner()),
             _ if !s.is_active() || is_dragging => {}
             Command::NameView => {
                 if ask::name(self.shared.tray.owner(), s.name_of_view()) {
@@ -568,6 +594,77 @@ impl Manager {
         }
     }
 
+    /// The helper for windows that run as administrator came, or it did not.
+    fn helper_changed(&mut self) {
+        if reach::is_leaving() {
+            self.call_off_drags();
+            // Only the helper can put them back, and it waits for this. It can have been gone.
+            self.let_go_of_locked();
+            self.finish();
+            reach::leave();
+            return;
+        }
+        if reach::is_there() {
+            self.finish();
+            self.add_all();
+            self.welcome();
+        }
+        // What it was asked in the meantime did not happen.
+        if reach::was_lost() {
+            let screens = self.screens.iter_mut();
+            screens
+                .filter(|s| s.drag.is_none() && s.is_active())
+                .for_each(|s| s.show(false));
+        }
+        // The menu left the keyboard to Windows' question.
+        if win::foreground() == self.tray().owner() as WindowId {
+            let i = self.active();
+            self.screens[i].focus_in_view();
+        }
+        let (title, text) = match reach::trouble() {
+            None => return,
+            Some(Trouble::Old) => (
+                "The helper needs an update",
+                "Until then, administrator windows stay floating. Choose Dock administrator \
+                 windows in the menu.",
+            ),
+            Some(Trouble::OtherUser) => (
+                "Administrator windows stay floating",
+                "This only works when your own Windows account is an administrator.",
+            ),
+            Some(Trouble::Failed) => (
+                "The helper did not start",
+                "Administrator windows stay floating. Choose Dock administrator windows in the \
+                 menu to try again.",
+            ),
+            Some(Trouble::Stays) => (
+                "The helper is still there",
+                "Windows did not let it go. Choose Dock administrator windows in the menu to try \
+                 again.",
+            ),
+        };
+        self.tray().notice(title, text);
+    }
+
+    /// Put back the windows that had to wait for the helper.
+    fn finish(&mut self) {
+        rescue::finish();
+        self.screens.iter().for_each(Screen::save_places);
+    }
+
+    /// Put the windows that run as administrator back where they were, and leave them alone.
+    fn let_go_of_locked(&mut self) {
+        let desks = self
+            .screens
+            .iter()
+            .flat_map(|s| s.desks.values().chain([&s.desk]));
+        let locked = desks.flat_map(|desk| desk.windows.keys());
+        let locked: Vec<_> = locked.copied().filter(|&w| win::is_refused(w)).collect();
+        for w in locked {
+            self.remove(w);
+        }
+    }
+
     /// The user can move a floating window to another monitor without dragging it.
     fn wandered(&mut self, w: WindowId) {
         let (Some(i), Some(j)) = (self.holding(w), self.under(w)) else {
@@ -598,7 +695,8 @@ impl Manager {
             self.screens[i].start_drag(w, time);
         } else if !self.told_locked && win::is_visible(w) && win::is_locked(w) {
             self.told_locked = true;
-            let text = "Windows does not let fractalWM move it, so it stays floating.";
+            let text = "Windows does not let fractalWM move it. To change that, choose Dock \
+                        administrator windows in the menu.";
             self.tray()
                 .notice("This window runs as administrator", text);
         }

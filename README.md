@@ -8,11 +8,13 @@ The idea comes from [TrellisWM](https://trelliswm.app), which is a Mac app. frac
 
 You need Windows 11.
 
-1. Download `fractalWM-1.1.0-setup.exe` from the [latest release](https://github.com/UpRightUpDown/fractalWM/releases/latest).
+1. Download `fractalWM-1.2.0-setup.exe` from the [latest release](https://github.com/UpRightUpDown/fractalWM/releases/latest).
 2. Open it. It asks nothing: it installs fractalWM for you only, and starts it.
 3. Windows may say that it protected your PC, because the file is not signed: that needs a certificate that costs money every year. Click **More info**, then **Run anyway**.
 
-To update, open the setup file of the new version. It quits the old one, which puts your windows back, and starts the new one. To remove it, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
+When there is a new version, fractalWM tells you once, and its menu starts with **Update to** that version. A click on the notice opens the menu too. Choose that item, and fractalWM downloads the new version and installs it. Your windows go back to where they were for a moment, and then the layout returns. You can also open the setup file of a new version yourself.
+
+To remove fractalWM, use Installed apps in Windows' settings. That also deletes your saved layouts and views.
 
 ## Run it
 
@@ -42,6 +44,8 @@ The installer starts it. Later on, open fractalWM from the Start menu. The first
 | Give what you see a name, to come back to it | Saved views, then Save this view, in the menu of the icon by the clock |
 | Go to a saved view | Ctrl+Alt+1 to 9 for the first nine, or the menu |
 | Resize two neighbours | Drag the gap between them |
+| Dock windows that run as administrator | Dock administrator windows, in the menu. It is off at first, see below |
+| Update fractalWM | Update to the new version, at the top of the menu when there is one |
 | Start fractalWM when you sign in, or stop that | Start when I sign in, in the menu. It is off at first |
 
 Every monitor has its own layout, and so does every virtual desktop. A window that you show on all virtual desktops can have a place on each. Drag a window to another monitor to dock it there. Shortcuts are for the monitor with the window in use. When you unplug a monitor, its windows float on the ones that are left, and they go back to their places when you plug it in again.
@@ -56,11 +60,17 @@ On many keyboards, Ctrl and Alt together are the same as Alt Gr, which types cha
 
 fractalWM keeps the layout in `%LOCALAPPDATA%\fractalWM\layouts.txt`, with the title and the program of each window in it. The file stays on your PC.
 
+About once a day, fractalWM asks GitHub for the number of the newest version. That is the only thing it goes online for, apart from downloading an update that you asked for. It sends nothing about you or your windows.
+
 Windows has its own snapping, at the edges of the screen and with the Windows key and an arrow. fractalWM turns that off while it runs, because both would grab the same window, and turns it back on when it ends. While the window you use is maximised, the Windows key and an arrow still work on it.
 
-## What it does not do yet
+## Windows that run as administrator
 
-- Windows does not let a normal app move windows that run as administrator, such as Task Manager. They stay floating. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
+Windows does not let a normal app move windows that run as administrator, such as Task Manager, so they stay floating at first. To dock them like any other window, choose **Dock administrator windows** in the menu. Windows asks for permission once. This only works when your own Windows account is an administrator.
+
+fractalWM then puts a small helper in `C:\Program Files\fractalWM`, which runs as administrator while fractalWM runs. The helper can move, resize, maximise, restore and restack windows. It can't type, click, read what is in a window, open files or start programs. Any other program on your PC can ask it for the same things, so in the worst case one could move your administrator windows around. Choose the menu item again to take the helper away. fractalWM itself refuses to run as administrator, because other programs could then use it to get those rights.
+
+Two things work differently for an administrator window. Its tab has no cross, because the helper can't close windows, so close it with its own button. And while you use it, Alt and scroll does not work, because Windows does not tell other programs about the wheel then. The shortcuts do.
 
 ## Work on it
 

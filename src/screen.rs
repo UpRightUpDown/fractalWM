@@ -188,8 +188,9 @@ impl Shared {
 
     /// Where to put back the windows that fractalWM has moved.
     pub fn places(&self) -> Places {
-        let places = self.places.borrow();
-        places.values().flatten().map(|(&w, &p)| (w, p)).collect()
+        let mut all = rescue::left();
+        all.extend(self.places.borrow().values().flatten());
+        all
     }
 
     /// Note the places on one monitor, and save them all when that changes something.
@@ -838,10 +839,8 @@ impl Screen {
     /// came from when it was being dragged from another monitor.
     pub fn remove(&mut self, w: WindowId) -> Option<Came> {
         let window = self.forget(w)?;
-        if window.ours {
-            // It may come back, and nothing else knows where it was.
-            window.place.apply(w);
-        }
+        // It may come back, and nothing else knows where it was.
+        window.put_back(w);
         // Closed while it was being dragged. The others had made room for it.
         let dragged = self.drag.take_if(|d| d.window == w);
         let was_dragged = dragged.is_some();
@@ -1349,8 +1348,22 @@ impl Screen {
         match held.or(self.shared.held.get()) {
             Some(held) => {
                 self.stage.show_below(held);
-                for (w, ..) in &moves {
-                    win::stack_below(*w, self.stage.id(), self.stage.id());
+                // The backdrop goes to the bottom when an administrator window is held, and then
+                // the windows that are out of view are above it too.
+                let all = win::is_refused(held);
+                let moving = |w: &WindowId| moves.iter().any(|(m, ..)| m == w);
+                let is_out = |w: &WindowId| {
+                    let window = self.desk.windows.get(w);
+                    all && window.is_some_and(|w| w.how == How::Covered)
+                };
+                let mut down = stack.clone();
+                down.retain(|w| {
+                    let owner = top_owner(*w);
+                    moving(w) || (moving(&owner) || is_out(&owner)) && self.can_sink(*w)
+                });
+                // From the bottom up, so that a dialog stays in front of its window.
+                for &w in down.iter().rev() {
+                    win::stack_below(w, self.stage.id(), self.stage.id());
                 }
             }
             None => self.stage.show_below(HWND_TOPMOST as WindowId),
@@ -1437,19 +1450,24 @@ impl Screen {
         win::stack().into_iter().rev().filter_map(place).collect()
     }
 
+    /// Whether a window can be in the way of others. One that stays on top would not do that any more
+    /// after it went down.
+    fn can_sink(&self, w: WindowId) -> bool {
+        !self.stage.owns(w)
+            && win::is_visible(w)
+            && !win::is_minimised(w)
+            && !win::is_topmost(w)
+            && !win::is_shell(w)
+            && !win::is_cloaked(w)
+    }
+
     /// Put the backdrop below everything that is in use, and the rest below the backdrop. Only
     /// windows that go down are moved, because Windows may refuse to raise one.
     fn restack(&self) {
         let mut lowest = None;
         let mut sink = Vec::new();
         for w in win::stack() {
-            let skip = self.stage.owns(w)
-                || !win::is_visible(w)
-                || win::is_minimised(w)
-                || win::is_topmost(w)
-                || win::is_shell(w)
-                || win::is_cloaked(w);
-            if skip {
+            if !self.can_sink(w) {
                 continue;
             }
             match self.desk.windows.get(&top_owner(w)).map(|w| w.how) {
@@ -1461,16 +1479,19 @@ impl Screen {
                 None => {}
             }
         }
-        let above = lowest.unwrap_or(HWND_NOTOPMOST as WindowId);
-        if lowest.is_none() {
-            self.stage.show_below(above);
-        }
+        let above = match lowest {
+            Some(lowest) => self.stage.outlines_below(lowest),
+            None => {
+                self.stage.show_below(HWND_NOTOPMOST as WindowId);
+                self.stage.id()
+            }
+        };
         // From the bottom up, each directly below the same window, so that they keep their order.
         for &w in sink.iter().rev() {
-            win::stack_below(w, lowest.unwrap_or(self.stage.id()), self.stage.id());
+            win::stack_below(w, above, self.stage.id());
         }
         if lowest.is_some() {
-            self.stage.show_below(above);
+            self.stage.show();
         }
     }
 
@@ -1512,6 +1533,7 @@ impl Screen {
                     is_front: leaf.and_then(|id| self.desk.layout.window_of(id)) == Some(w),
                     is_hovered,
                     is_closing: self.hover == Some(Part::Close(w)),
+                    can_close: !win::is_refused(w),
                 });
             }
         }
@@ -2228,7 +2250,7 @@ impl Screen {
         let tabs = self.scene().tabs(&self.desk.layout);
         if let Some((w, r)) = tabs.into_iter().find(|(_, r)| r.contains(point)) {
             let button = close_button(r, self.dpi);
-            let is_button = button.is_some_and(|r| r.contains(point));
+            let is_button = button.is_some_and(|r| r.contains(point)) && !win::is_refused(w);
             return Some(if is_button {
                 Part::Close(w)
             } else {
@@ -2471,6 +2493,7 @@ impl Screen {
     pub fn middle_up(&mut self) {
         let is_free = !self.is_grabbed() && !self.is_undecided();
         let pressed = self.middle.take().filter(|_| is_free);
+        let pressed = pressed.filter(|&w| !win::is_refused(w));
         if let Some(w) = pressed.filter(|_| self.tab_at(win::cursor()) == pressed) {
             win::close(w);
         }
@@ -2551,7 +2574,7 @@ impl Window {
 
     pub fn put_back(&self, w: WindowId) {
         if self.ours {
-            self.place.apply(w);
+            rescue::let_go(w, self.place);
         }
     }
 }
