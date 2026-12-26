@@ -5,15 +5,16 @@ mod dialog;
 mod events;
 mod keys;
 mod manager;
+mod reach;
 mod rescue;
 mod screen;
 mod shortcuts;
 mod stage;
 mod startup;
 mod tray;
+mod update;
 mod win;
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -32,6 +33,7 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use events::{Command, Event};
@@ -55,8 +57,8 @@ fn main() {
         // administrator rights, those programs could use us to reach files they must not.
         say(
             "fractalWM does not run as administrator, because other programs could then use it to \
-             get those rights.\n\nStart it the normal way. Windows that run as administrator stay \
-             floating.",
+             get those rights.\n\nStart it the normal way. To dock windows that run as \
+             administrator, choose Dock administrator windows in its menu.",
         );
         return;
     }
@@ -84,8 +86,10 @@ fn main() {
     }
     // Hear about signing out before the other apps close, while the layout is still whole.
     unsafe { SetProcessShutdownParameters(0x3ff, 0) };
-    // Without the file, being killed would leave them scattered too.
-    let saved = rescue::patiently(100, || rescue::save(&HashMap::new(), win::snapping()));
+    // Without the file, being killed would leave them scattered too. Some may still wait for the
+    // helper since the last time.
+    let left = rescue::left();
+    let saved = rescue::patiently(100, || rescue::save(&left, win::snapping()));
     if let Err(e) = saved {
         say(&format!(
             "fractalWM can't save its files, so it did not start.\n\n{e}"
@@ -105,6 +109,8 @@ fn main() {
                     clock for the menu.";
         manager.tray().notice("fractalWM is running", text);
     }
+    reach::start_soon(owner);
+    update::watch(owner);
     std::thread::spawn(watch_wheel);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     run(&mut manager);
@@ -211,7 +217,7 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         WHEEL => events::push(Event::Wheel(wp != 0)),
         tray::MESSAGE => match lp as u32 {
             WM_LBUTTONUP => events::push(Event::Command(Command::Everything)),
-            WM_RBUTTONUP => events::push(Event::Menu),
+            WM_RBUTTONUP | NIN_BALLOONUSERCLICK => events::push(Event::Menu),
             _ => {}
         },
         WM_COMMAND => {
@@ -234,6 +240,8 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
             rescue::restore(None);
         }
         ask::MESSAGE => events::push(Event::Named),
+        reach::MESSAGE => events::push(Event::Helper),
+        update::MESSAGE => events::push(Event::Update),
         WM_CLOSE => events::push(Event::Command(Command::Quit)),
         m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => events::push(Event::TaskbarCreated),
         _ => return unsafe { DefWindowProcW(w, message, wp, lp) },

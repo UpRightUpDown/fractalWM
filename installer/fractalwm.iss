@@ -41,6 +41,9 @@ CloseApplications=no
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+; It does nothing here. The menu item "Dock administrator windows" lets it copy itself to the folder
+; for programs, and asks for permission then.
+Source: "..\target\release\fractalwm-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "icon.png"; Flags: dontcopy
 
 [Icons]
@@ -168,6 +171,23 @@ begin
   Confirm := False;
 end;
 
+{ The helper for administrator windows is in a folder of its own, and Windows asks for permission to
+  take it away. }
+procedure RemoveHelper;
+var
+  Helper: String;
+  Code: Integer;
+begin
+  Helper := ExpandConstant('{app}\fractalwm-helper.exe');
+  if not Exec(Helper, '--is-installed', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    exit;
+  if not ShellExec('runas', Helper, '--remove', '', SW_HIDE, ewWaitUntilTerminated, Code)
+      or (Code <> 0) then
+    SuppressibleMsgBox('The helper for administrator windows is still in ' +
+      ExpandConstant('{commonpf}\fractalWM') + '. An administrator can delete that folder.',
+      mbInformation, MB_OK, IDOK);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   { The first step after the user said yes. }
@@ -175,6 +195,8 @@ begin
     SuppressibleMsgBox(StillRunning, mbError, MB_OK, IDOK);
     Abort;
   end;
+  if Step = usUninstall then
+    RemoveHelper;
   { The menu item "Start when I sign in" writes this. }
   if Step = usPostUninstall then
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'fractalWM');

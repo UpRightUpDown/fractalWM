@@ -1,0 +1,4 @@
+# Without this, the programs load vcruntime140.dll. Not every PC has it. The helper runs as
+# administrator, and could then be made to load one that another program put somewhere.
+[target.'cfg(windows)']
+rustflags = ["-C", "target-feature=+crt-static"]

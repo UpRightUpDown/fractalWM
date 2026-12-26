@@ -19,6 +19,8 @@ const MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" man
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=installer/icon.ico");
+    // Take every DLL from Windows' own folder, and none that lies next to the program.
+    println!("cargo::rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     winresource::WindowsResource::new()
         .set("ProductName", "fractalWM")
         .set("FileDescription", "fractalWM")
